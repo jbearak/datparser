@@ -57,6 +57,9 @@ pub enum WarningKind {
     SkippedStatement,
     /// A value label Stata cannot hold (a range, `OTHER`, a string key).
     SkippedValueLabel,
+    /// A value label with stray quotes, read from its first quote to the
+    /// last on its line.
+    ValueLabelQuotes,
     /// `LABEL`, `FORMAT` or `IF` names a variable no `INPUT` defines.
     UnknownName,
     /// `INPUT` reads a name twice; the last spec gives the values.
@@ -742,7 +745,7 @@ fn parse_setup(texts: &[Cow<str>], commented_formats: bool, warnings: &mut Vec<F
                 continue;
             }
             "VALUE" if in_format => {
-                parse_value(st, &mut layout, warnings)?;
+                parse_value(st, st.src(texts), &mut layout, warnings)?;
                 continue;
             }
             _ => {}
@@ -799,7 +802,9 @@ fn parse_setup(texts: &[Cow<str>], commented_formats: bool, warnings: &mut Vec<F
     Ok(layout)
 }
 
-fn parse_value(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
+/// `VALUE name key = 'text' ...`. `src` is the text of the statement's
+/// file.
+fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
     let t = &st.toks;
     let (is_str, name, mut i) = match (t.get(1), t.get(2)) {
         (Some(Tok::Sym(s)), Some(Tok::Word(n))) if s == "$" => (true, n.clone(), 3),
@@ -823,10 +828,26 @@ fn parse_value(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidt
         let eq = (i..t.len()).find(|&j| t[j].is_sym("=")).ok_or_else(|| st.error(&format!("VALUE {name}: a value has no label")))?;
         let key = &t[i..eq];
         let text = match t.get(eq + 1) {
-            Some(Tok::Str(s)) => s.clone(),
+            Some(Tok::Str(s)) => match stray_value_quotes(st, eq + 1, src) {
+                Some(last) => {
+                    let text = src[st.spans[eq + 1].start + 1..st.spans[last].end - 1].to_string();
+                    let shown: Vec<String> = key.iter().map(Tok::show).collect();
+                    let loc = Loc { file: st.loc.file, line: st.spans[eq + 1].line };
+                    warn(
+                        warnings,
+                        WarningKind::ValueLabelQuotes,
+                        format!("{loc}: VALUE {name}: the label of {} has stray quotes; read from its first quote to the last on its line: {text}", shown.join("")),
+                    );
+                    i = last + 1;
+                    text
+                }
+                None => {
+                    i = eq + 2;
+                    s.clone()
+                }
+            },
             _ => return Err(st.error(&format!("VALUE {name}: a label is not a quoted string"))),
         };
-        i = eq + 2;
         let entry = match key {
             [Tok::Num(n)] => integer_key(n, false),
             [Tok::Sym(m), Tok::Num(n)] if m == "-" => integer_key(n, true),
@@ -998,6 +1019,24 @@ fn stray_quotes(st: &Statement, i: usize, layout: &Layout) -> Option<usize> {
     let labels = rest.len() % 2 == 0
         && rest.chunks(2).all(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some()) && matches!(p[1], Tok::Str(_)));
     (!labels).then_some(j - 1)
+}
+
+/// For a value label whose text has stray quotes, such as
+/// `20 = ""DAY AFTER" PILL"` (an opening quote doubled, the closing one
+/// not), the index of the string that ends it. In SAS the string at `i`
+/// is the whole label and a key follows, which needs `=`; here the rest
+/// of the line has no `=` and ends with a string that closes on the
+/// line, so it can only be more of the label.
+fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
+    let t = &st.toks;
+    let line = st.spans[i].line;
+    let mut j = i + 1;
+    while j < t.len() && st.spans[j].line == line && !t[j].is_sym("=") {
+        j += 1;
+    }
+    let last = j - 1;
+    let on_line = !src[st.spans[i].start..st.spans[last].end].contains('\n');
+    (last > i && matches!(t[last], Tok::Str(_)) && on_line && t.get(j).is_none_or(|x| !x.is_sym("="))).then_some(last)
 }
 
 /// `FORMAT names fmt. names fmt. ...`. Formats are kept by lower-case

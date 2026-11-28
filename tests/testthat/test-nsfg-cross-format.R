@@ -166,7 +166,7 @@ nsfg_evidence <- function(sas_text, do_text = NULL, dct_text = NULL) {
     floats <- toupper(sub(".*float\\s+", "", m))
   }
   list(statements = st, raw_statements = nsfg_statements(sas_text, comments = TRUE), fmt = fmt, value_blocks = value_blocks, do_blocks = do_blocks,
-       do_sets = do_sets, floats = floats, has_do = !is.null(do_text), fw_warnings = character())
+       do_sets = do_sets, floats = floats, has_do = !is.null(do_text))
 }
 
 nsfg_escape <- function(s) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", s)
@@ -202,27 +202,6 @@ nsfg_block_says <- function(block, code, text, sas) {
   if (is.na(text)) return(!length(lines))
   length(lines) > 0 &&
     grepl(paste0(start, nsfg_escape(tolower(text)), "[\"']$"), tolower(lines[length(lines)]), perl = TRUE)
-}
-
-# Codes of a SAS VALUE block that read_fixed_width reported it could not
-# read: CDC's setup holds a malformed quoted label there (such as
-# `20 = ""MORNING AFTER" PILLS ..."`), which ends the string early, and the
-# reader warned that it skipped the rest as a label key. Those are the
-# code whose label starts with "" and the code that the skipped key text
-# swallowed.
-nsfg_warned_codes <- function(warnings, block_name, block) {
-  if (is.null(block)) return(character())
-  w <- regmatches(warnings, regexec(paste0("VALUE ", nsfg_escape(block_name), ": skipped the label of (.*): Stata labels"), warnings, ignore.case = TRUE))
-  keys <- vapply(w[lengths(w) == 2], `[`, "", 2)
-  keys <- keys[grepl("['\"]", keys)]
-  if (!length(keys)) return(character())
-  # code -> what read_fixed_width must give it: "" for the code whose
-  # label opens with "", no label (NA) for the code the key swallowed.
-  swallowed <- sub(".*?(-?\\d+)$", "\\1", keys[grepl("\\d$", keys)], perl = TRUE)
-  opened <- regmatches(block, gregexpr("(^|\\n)\\s*-?\\d+\\s*=\\s*\"\"[^\"\\s]", block, perl = TRUE))[[1]]
-  opened <- sub("^\\s*(-?\\d+).*", "\\1", opened)
-  c(stats::setNames(rep("", length(opened)), opened),
-    stats::setNames(rep(NA_character_, length(swallowed)), swallowed))
 }
 
 # One column's labels as code -> text.
@@ -342,12 +321,6 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
       for (i in which(!same)) {
         ok <- found && nsfg_block_says(sas_block, codes[i], ta[i], sas = TRUE) &&
           nsfg_block_says(do_block, codes[i], tb[i], sas = FALSE)
-        warned <- if (!ok && found && !is.null(sas_block)) nsfg_warned_codes(ev$fw_warnings, name, sas_block) else character()
-        if (codes[i] %in% names(warned) && identical(ta[i], unname(warned[codes[i]])) &&
-            nsfg_block_says(do_block, codes[i], tb[i], sas = FALSE)) {
-          why("malformed SAS label, which read_fixed_width warned about", paste0(v, " ", codes[i]))
-          next
-        }
         if (ok) {
           why("CDC's SAS and Stata programs label the code differently", paste0(v, " ", codes[i]))
         } else {
@@ -448,7 +421,6 @@ nsfg_read <- function(pair, env) {
                       if (!is.null(do)) nsfg_text(do),
                       if (!is.null(dct)) nsfg_text(dct))
   ev$dat <- dat
-  ev$fw_warnings <- as.character(unlist(attr(fw, "warnings", exact = TRUE)))
   # Float storage is allowed only where the .dct reads the column as float.
   if (!is.null(dct)) floats <- intersect(floats, ev$floats) else floats <- character()
   list(fw = fw, dta = d, ev = ev, floats = floats, dta_path = dta, prov = prov,
@@ -729,32 +701,30 @@ test_that("evidence entries are whole lines, and the last one for a code counts"
   expect_false(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "old", sas = FALSE))
 })
 
-test_that("a malformed SAS label is allowed only where read_fixed_width warned about it", {
+test_that("a SAS label with stray quotes is checked like any other", {
+  # read_fixed_width reads `20 = ""DAY AFTER" PILL"` from its first quote
+  # to the last on its line, and code 21 keeps its own label. When the
+  # .do labels 20 without the inner quotes, the SAS block's line is the
+  # evidence for read_fixed_width's text; anything else still fails.
   lab <- function(l) structure(c(1L, 2L), labels = l)
   fw <- data.frame(ID = 1:2)
-  fw$M <- lab(stats::setNames(c(1, 20), c("PILL", "")))
+  fw$M <- lab(stats::setNames(c(1, 20, 21), c("PILL", "\"DAY AFTER\" PILL", "OTHER")))
   d <- data.frame(ID = 1:2)
-  d$M <- lab(stats::setNames(c(1, 20, 21), c("PILL", "\"MORNING AFTER\" PILLS", "OTHER")))
-  sas <- "PROC FORMAT; VALUE MF\n 1 = \"PILL\"\n 20 = \"\"MORNING AFTER\" PILLS\"\n 21 = \"OTHER\"\n ;\nFORMAT M MF.;"
-  do <- "#delimit ;\nlabel define m\n 1 \"PILL\"\n 20 \"\"MORNING AFTER\" PILLS\"\n 21 \"OTHER\";\n#delimit cr\nlabel values m m\n"
+  d$M <- lab(stats::setNames(c(1, 20, 21), c("PILL", "DAY AFTER PILL", "OTHER")))
+  sas <- "PROC FORMAT; VALUE MF\n 1 = \"PILL\"\n 20 = \"\"DAY AFTER\" PILL\"\n 21 = \"OTHER\"\n ;\nFORMAT M MF.;"
+  do <- "#delimit ;\nlabel define m\n 1 \"PILL\"\n 20 \"DAY AFTER PILL\"\n 21 \"OTHER\";\n#delimit cr\nlabel values m m\n"
   ev <- nsfg_evidence(sas, do)
   # The "" that opens code 20's SAS label is not an entry for "".
   expect_false(nsfg_block_says(ev$value_blocks[["MF"]], "20", "", sas = TRUE))
-  expect_true(nsfg_block_says(ev$value_blocks[["MF"]], "21", "OTHER", sas = TRUE))
-  res <- nsfg_compare(fw, d, "ID", ev)
-  expect_match(res$problems, "M: label of 20 differs", all = FALSE)
-  expect_match(res$problems, "M: label of 21 differs", all = FALSE)
-  ev$fw_warnings <- "file 1 line 1: VALUE MF: skipped the label of MORNINGAFTER' PILLS'21: Stata labels only whole numbers and .a to .z"
   res <- nsfg_compare(fw, d, "ID", ev)
   expect_equal(res$problems, character())
-  expect_setequal(res$explained[["malformed SAS label, which read_fixed_width warned about"]], c("M 20", "M 21"))
-  # The fixed-width side must be exactly what the warning explains.
-  fw2 <- fw; attr(fw2$M, "labels") <- stats::setNames(c(1, 20), c("PILL", "MORNING"))
-  expect_match(nsfg_compare(fw2, d, "ID", ev)$problems, "M: label of 20 differs")
-  fw3 <- fw; attr(fw3$M, "labels") <- stats::setNames(c(1, 20, 21), c("PILL", "", "INVENTED"))
-  expect_match(nsfg_compare(fw3, d, "ID", ev)$problems, "M: label of 21 differs")
-  # The .dta side must still match the .do.
-  d2 <- d
-  attr(d2$M, "labels") <- stats::setNames(c(1, 20, 21), c("PILL", "\"MORNING AFTER\" PILLS", "OTHERS"))
-  expect_match(nsfg_compare(fw, d2, "ID", ev)$problems, "M: label of 21 differs")
+  expect_identical(res$explained[["CDC's SAS and Stata programs label the code differently"]], "M 20")
+  # What the old reader gave, an empty label for 20 and none for 21, fails.
+  fw2 <- fw; attr(fw2$M, "labels") <- stats::setNames(c(1, 20), c("PILL", ""))
+  p <- nsfg_compare(fw2, d, "ID", ev)$problems
+  expect_match(p, "M: label of 20 differs", all = FALSE)
+  expect_match(p, "M: label of 21 differs", all = FALSE)
+  # So does a recovered text that is not the line's.
+  fw3 <- fw; attr(fw3$M, "labels") <- stats::setNames(c(1, 20, 21), c("PILL", "DAY AFTER\" PILL", "OTHER"))
+  expect_match(nsfg_compare(fw3, d, "ID", ev)$problems, "M: label of 20 differs")
 })

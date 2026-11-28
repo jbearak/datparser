@@ -705,6 +705,49 @@ LABEL\r
 }
 
 #[test]
+fn value_labels_with_stray_quotes() {
+    // A label that opens with a doubled quote but closes its inner quote
+    // once, as in a setup meant to quote a phrase: by SAS's rules `""`
+    // is an empty string and the rest of the line is not a value. Its
+    // author meant the text from the first quote to the last on the
+    // line, so it is read that way, with a warning, and the next value
+    // keeps its own label.
+    let setup = "PROC FORMAT; VALUE mf\r
+ 1 = \"PILL\"\r
+ 2 = \"\"DAY AFTER\" PILL, OR THE LIKE\"\r
+ 3 = 'OTHER' 4 = \"x\"\r
+ 5 = 'it''s \"5\"' ;\r
+DATA; INPUT M 1-2;\r
+FORMAT M mf.;\r
+";
+    let g = read(setup, " 2\n 3\n", Recodes::None);
+    assert_eq!(
+        g.value_labels("M"),
+        [
+            ("1".into(), "PILL".into()),
+            ("2".into(), "\"DAY AFTER\" PILL, OR THE LIKE".into()),
+            ("3".into(), "OTHER".into()),
+            ("4".into(), "x".into()),
+            ("5".into(), "it's \"5\"".into()),
+        ]
+    );
+    assert_eq!(
+        g.warnings,
+        [(
+            WarningKind::ValueLabelQuotes,
+            "line 3: VALUE mf: the label of 2 has stray quotes; read from its first quote to the last on its line: \"DAY AFTER\" PILL, OR THE LIKE"
+                .to_string()
+        )]
+    );
+    // A run that ends in a word, crosses lines, or holds `=` is not one
+    // label: it stays a key, skipped as before.
+    for bad in ["1 = \"\"A\" B\n C\" 2 = 'y'", "1 = \"x\" A B 2 = 'y'", "1 = \"x\" A = \"y\""] {
+        let g = read(&format!("PROC FORMAT; VALUE mf {bad}; DATA; INPUT M 1; FORMAT M mf.;"), "1\n", Recodes::None);
+        assert!(g.kinds().iter().all(|k| *k == WarningKind::SkippedValueLabel), "{bad}: {:?}", g.warnings);
+    }
+}
+
+#[test]
 fn windows_1252_text() {
     let setup = b"DATA; INPUT S $ 1-2; LABEL S='caf\xe9';";
     let g = try_read_bytes(&[setup], b"\xe9a\n", Recodes::Setup, true).unwrap();
