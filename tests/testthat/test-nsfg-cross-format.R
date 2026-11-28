@@ -175,12 +175,28 @@ nsfg_escape <- function(s) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", s)
 # entry for the code), ignoring case. SAS writes `code = "text"`, Stata
 # `code "text"`; either may quote with ' or ". The closing quote must end
 # the entry: what follows is the next entry or the end of the block.
+# A block holds one entry per line (`key = "text"` or `key "text"`, the
+# key a code, a range or `.`), with a Stata option such as `, modify`
+# dropped. Any other layout is not read for evidence, so its differences
+# fail.
+nsfg_block_lines <- function(block, sas) {
+  lines <- trimws(strsplit(block, "\n")[[1]])
+  lines <- sub("\\s*,\\s*(add|modify|replace|nofix)(\\s+(add|modify|replace|nofix))*$", "", lines)
+  lines <- lines[nzchar(lines)]
+  sep <- if (sas) "\\s*=\\s*" else "\\s+"
+  key <- "[-.$\\w]+(\\s*-\\s*[-.\\w]+)?"
+  one <- grepl(paste0("^", key, sep, "[\"'].*[\"']$"), lines, perl = TRUE) &
+    !grepl(paste0("[\"']\\s+", key, sep, "[\"']"), lines, perl = TRUE)
+  if (all(one)) lines else NULL
+}
+
 nsfg_block_says <- function(block, code, text, sas) {
   if (is.null(block)) return(is.na(text))
   sep <- if (sas) "\\s*=\\s*" else "\\s+"
-  # CDC writes one entry per line; a later entry for a code replaces an
-  # earlier one (Stata's `label define ..., modify`).
-  lines <- trimws(strsplit(block, "\n")[[1]])
+  # A later entry for a code replaces an earlier one (Stata's
+  # `label define ..., modify`).
+  lines <- nsfg_block_lines(block, sas)
+  if (is.null(lines)) return(FALSE)
   start <- paste0("^", nsfg_escape(code), sep, "[\"']")
   lines <- lines[grepl(start, lines, perl = TRUE)]
   if (is.na(text)) return(!length(lines))
@@ -292,7 +308,7 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
       for (f in fixes) {
         if (toupper(f[4]) != v || !toupper(f[2]) %in% names(fw)) next
         id <- as.character(unclass(fw[[toupper(f[2])]]))
-        hit <- diff[id[diff] == f[3] & x[diff] == f[5]]
+        hit <- diff[which(id[diff] == f[3] & x[diff] == f[5])]
         # The .dta must hold what the .dat says there, before the correction.
         hit <- hit[vapply(hit, function(i) identical(y[i], nsfg_raw_field(ev, v, i)), TRUE)]
         if (length(hit)) why("SAS data step corrects it", paste0(v, " (", length(hit), " rows)"))
@@ -320,7 +336,8 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
         set <- ev$do_sets[v] %|% NA
         sas_block <- if (!is.na(name)) ev$value_blocks[[name]]
         do_block <- if (!is.na(set)) ev$do_blocks[[set]]
-        found <- (is.na(name) || !is.null(sas_block)) && (is.na(set) || !is.null(do_block))
+        found <- (is.na(name) || (!is.null(sas_block) && !is.null(nsfg_block_lines(sas_block, TRUE)))) &&
+          (is.na(set) || (!is.null(do_block) && !is.null(nsfg_block_lines(do_block, FALSE))))
       }
       for (i in which(!same)) {
         ok <- found && nsfg_block_says(sas_block, codes[i], ta[i], sas = TRUE) &&
@@ -350,7 +367,8 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
 # The text of column v in record i of the .dat, by its INPUT position;
 # only where every record is a row (no record-type selection).
 nsfg_raw_field <- function(ev, v, i) {
-  pos <- regmatches(ev$statements, regexec(paste0("(?i)(^|\\s)", v, "\\s+\\$?\\s*(\\d+)-(\\d+)"), ev$statements, perl = TRUE))
+  inputs <- ev$statements[grepl("^(else\\s+)?input\\s", ev$statements, ignore.case = TRUE)]
+  pos <- regmatches(inputs, regexec(paste0("(?i)(^|\\s)", v, "\\s+\\$?\\s*(\\d+)-(\\d+)"), inputs, perl = TRUE))
   pos <- pos[lengths(pos) == 4]
   if (length(pos) != 1 || is.null(ev$dat) || any(grepl("@$", ev$statements))) return(NA_character_)
   line <- readLines(ev$dat, n = i, warn = FALSE)[i]
@@ -665,6 +683,13 @@ test_that("SAS data-step evidence explains only what the setup says", {
   # the corrected row must hold the .dat's own text in the .dta
   d3 <- d; d3$TEMP[1] <- "corrupted"
   expect_match(nsfg_compare(fw, d3, "INT_ID", ev, dta_from_sas = TRUE)$problems, "TEMP: values differ in 1 rows")
+  # a field position named only outside INPUT gives no raw text
+  ev3 <- nsfg_evidence("DATA x; INFILE 'x'; INPUT INT_ID 1-5 TEMP $;\n* TEMP $ 7-10;\nif int_id=1 then TEMP='0000';")
+  ev3$dat <- dat
+  expect_match(nsfg_compare(fw[1:2], d, "INT_ID", ev3, dta_from_sas = TRUE)$problems, "TEMP: values differ in 1 rows")
+  # a correction whose id is missing reports, rather than stops
+  fw6 <- fw; fw6$INT_ID[1] <- NA
+  expect_true(length(nsfg_compare(fw6, d, "INT_ID", ev, dta_from_sas = TRUE)$problems) > 0)
   # a column INPUT reads is not excused by a later assignment
   ev2 <- nsfg_evidence(paste(sas, "\nTEMP=TEMP;"))
   ev2$dat <- dat
@@ -686,6 +711,10 @@ test_that("names that differ only in case fail", {
 })
 
 test_that("evidence entries are whole lines, and the last one for a code counts", {
+  # two entries on a line: the block gives no evidence either way
+  expect_false(nsfg_block_says("\n 1 \"one\" 2 \"two\"", "2", NA, sas = FALSE))
+  expect_false(nsfg_block_says("\n 1 \"one\" 2 \"two\"", "1", "one\" 2 \"two", sas = FALSE))
+  expect_true(nsfg_block_says("\n 1 \"old\"\n 1 \"new\", modify", "1", "new", sas = FALSE))
   expect_false(nsfg_block_says("\n 1 = \"text 99 'wrong' 100 'still'\"", "99", "wrong", sas = TRUE))
   expect_true(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "new", sas = FALSE))
   expect_false(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "old", sas = FALSE))
