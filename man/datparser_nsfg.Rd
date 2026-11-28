@@ -84,16 +84,24 @@ would.
 
 \section{Checking a read}{
 
-\itemize{
-\item Compare \code{nrow()} with the number of respondents or pregnancies in
-CDC's codebook for the cycle.
-\item Look at \code{attr(df, "warnings")}. Many reads give some: \code{VALUE}
-ranges such as \code{1-5 = '...'} are skipped, so those codes have no
-label. A warning that records are short, or that many values are not
-numbers, means the setup and data file do not match.
-\item Spot-check a variable you know: \code{table(df$X, useNA = "ifany")}
-against the codebook's frequencies, and \code{attr(df$X, "labels")}.
-}
+With \code{resp} read as above:
+
+\if{html}{\out{<div class="sourceCode">}}\preformatted{nrow(resp)                        # against the count in CDC's codebook
+anyDuplicated(resp$CASEID)        # 0: one row per respondent
+attr(resp, "warnings")            # what the reader skipped
+table(resp$X, useNA = "ifany")    # for a variable X you know
+attr(resp$X, "labels")
+}\if{html}{\out{</div>}}
+
+CDC's user guide and codebook for each cycle, on the NSFG pages of
+CDC's site, give the number of respondents and pregnancies and each
+variable's frequencies.
+
+Many reads warn: \code{VALUE} ranges such as \code{1-5 = '...'} are skipped, so
+those codes have no label. A warning that many records are short, or
+that many values are not numbers, is a reason to check that the setup
+and data file are a pair (table above) and to look at the fields
+named.
 }
 
 \section{Keeping why a value is missing}{

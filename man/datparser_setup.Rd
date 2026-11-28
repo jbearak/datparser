@@ -61,7 +61,9 @@ block runs on every record, without the block's condition. For
 \verb{IF A = 1 THEN DO; IF B = 9 THEN B = .; END;}, every \code{B} of 9
 becomes missing, whatever \code{A} is. Check the warnings for \code{DO} and,
 if this matters, read with \code{recodes = "none"} or rewrite the setup
-as one \verb{IF A = 1 AND B = 9 THEN B = .;}.
+as one \verb{IF A = 1 AND B = 9 THEN B = .;}. That form is not a recode
+(it tests two variables), so it runs under every \code{recodes} mode and
+gives a plain \code{NA}, never a tagged one.
 \item Assignments other than \code{X = INPUT(S, w.)}, such as \code{X = Y * 2}.
 \item \code{LABEL}, \code{FORMAT} or \code{IF} naming a variable that no \code{INPUT} defines.
 \item Any other statement in the data step, such as \code{DROP}, \code{KEEP},
@@ -112,8 +114,9 @@ short record are blank; a field cut short by the record's end keeps
 the part that is there.
 
 Columns and \code{INPUT()} widths count bytes, not characters. In a UTF-8
-file, a column boundary inside a multi-byte character gives a
-replacement character (\code{U+FFFD}).
+file, a column boundary inside a multi-byte character gives a string
+column a replacement character (\code{U+FFFD}), and a numeric column a
+missing value counted as not a number.
 
 The setup and the data are each read as UTF-8 when the whole file is
 valid UTF-8, and as Windows-1252 otherwise.

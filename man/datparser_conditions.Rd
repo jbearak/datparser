@@ -71,8 +71,9 @@ read. Also:
 codes to \code{.} than it has letters \code{.a} to \code{.z} free;
 \item a \code{col_select} naming a column the setup does not define gives
 tidyselect's error (class \code{vctrs_error_subscript_oob});
-\item a missing file, or an argument of the wrong type, gives an error
-that names it.
+\item a missing file gives an error that names it, and an argument of
+the wrong type gives an error. \code{tidyselect::any_of()} in
+\code{col_select} skips names the setup lacks instead of stopping.
 }
 }
 

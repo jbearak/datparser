@@ -21,10 +21,14 @@ to 2017-2019.
 them and prints the result. With your own files:
 
 \if{html}{\out{<div class="sourceCode">}}\preformatted{df <- read_fixed_width("survey.dat", "survey.sas")
-attr(df$KIDS, "label")    # a variable label
-attr(df$KIDS, "labels")   # value labels: codes named by their text
-attr(df, "warnings")      # what the reader skipped, or NULL
+attr(df$KIDS, "label", exact = TRUE)   # a variable label
+attr(df$KIDS, "labels")                 # value labels: codes named by their text
+attr(df, "warnings")                    # what the reader skipped, or NULL
 }\if{html}{\out{</div>}}
+
+Write \code{exact = TRUE} when asking for \code{"label"}: without it, \code{attr()}
+returns the \code{"labels"} attribute for a column that has value labels
+but no variable label.
 }
 
 \section{Help topics}{
@@ -48,10 +52,15 @@ cycle.
 \section{Troubleshooting}{
 
 \itemize{
-\item \emph{A warning says records are shorter than a column, or many values
-are not numbers.} The data file is probably not the one the setup
-describes. The warning names the first bad record;
-\code{readLines(file, n = ...)} shows the raw lines.
+\item \emph{A warning says many records are shorter than a column.} The data
+file may not be the one the setup describes, or its lines may have
+lost trailing blanks. The warning gives the count and the column;
+\code{readLines(file, n = 5)} shows the first lines (for \code{RECFM=F} files,
+which have no line breaks, \code{readChar(file, n)} shows the first \code{n}
+bytes).
+\item \emph{A warning says values are not numbers.} It names the variable and
+the first record with such a value. Check that the setup and data
+file are a pair, then look at that record's columns.
 \item \emph{No value labels.} Check that a \code{FORMAT} statement gives the
 variable a format that a \code{VALUE} statement defines, and that
 \code{commented_formats = TRUE} if they are in a comment. Pass every file
@@ -59,8 +68,9 @@ of a setup split across several.
 \item \emph{Tagged NAs became plain \code{NA}.} \code{factors = TRUE} does that. Read with
 \code{factors = FALSE}; then
 \code{haven::as_factor(haven::labelled(x, attr(x, "labels")))} gives a
-factor with a level for each reason. \code{haven::as_factor(x)} on the
-plain column ignores the labels.
+factor with a level for each label text (\link{datparser_missing} has the
+details). \code{haven::as_factor(x)} on the plain column ignores the
+labels.
 \item \emph{Values became missing under a \code{DO} block.} The reader skips
 \verb{IF ... THEN DO;} but runs the statements inside it on every record;
 see \link{datparser_setup}.
@@ -73,20 +83,34 @@ not pointer controls, informats or list input.
 
 \section{Speed and memory}{
 
-On one million records of 31 columns (63 MB), a full read took 0.22 s
-on an Apple M-series Mac, and 0.07 s for five columns with
-\code{col_select}; asciiSetupReader 3.0.0 took 1.58 s and \code{readr::read_fwf()}
-0.68 s (\code{scripts/bench-fixed-width.R} in the GitHub repository).
+\code{scripts/bench-fixed-width.R} in the GitHub repository times two
+synthetic files on an Apple M-series Mac (best of three runs):\tabular{lll}{
+   Reader \tab Long \tab Wide \cr
+   datparser \tab 0.22 s \tab 0.17 s \cr
+   datparser, 5 columns \tab 0.06 s \tab 0.02 s \cr
+   asciiSetupReader 3.0.0 \tab 1.60 s \tab 3.88 s \cr
+   readr \code{read_fwf()} \tab 0.16 s \tab 1.06 s \cr
+}
+
+
+The long file is 1,000,000 records of 31 columns (63 MB); the wide one
+is 10,000 records of 3,000 columns (60 MB). datparser and
+asciiSetupReader also apply the setup's labels and recodes; readr was
+given the column positions and reads only the values.
 
 The reader holds in memory the whole data file, an index of its
 records (24 bytes each), the text of every kept record for each string
-column selected, and the columns it returns. \code{skip} and \code{n_max} limit
-the rows returned, not the scan, so they save little time or memory;
-\code{col_select} saves both.
+column selected, and the columns it returns. \code{col_select} cuts both
+the scan and the columns. \code{skip} and \code{n_max} cut only the columns
+returned: every kept record is still scanned. On the files above, a
+full read peaked at 288 MB and 255 MB above R's own use, \code{n_max = 0}
+at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 
-Large files are read on up to three threads (on x86, half the
-processor count, up to three). The environment variable \code{DTA_THREADS}
-sets the most, such as \code{Sys.setenv(DTA_THREADS = 1)} for one.
+Large files are read on several threads: by default up to three (on
+x86, half the processor count, up to three). The environment variable
+\code{DTA_THREADS}, named for the dta-parser project the reader comes from,
+sets the number, up to the processor count: \code{Sys.setenv(DTA_THREADS = 1)}
+uses one.
 }
 
 \section{How it is tested}{
@@ -113,10 +137,14 @@ readr's \code{read_fwf()} reads fixed-width files from column positions you
 give it, with no setup file. \code{\link[haven:labelled]{haven::labelled()}} and \code{\link[haven:na_tag]{haven::na_tag()}}
 work on the columns datparser returns.
 
-Coming from asciiSetupReader's \code{read_ascii_setup()}:
+Coming from asciiSetupReader's \code{read_ascii_setup()}, these arguments
+roughly correspond:
 \itemize{
 \item \code{use_value_labels = TRUE} (its default): \code{factors = TRUE} gives the
-label text, as factor levels.
+label text, as factor levels. For a code that the setup both labels
+and recodes to \code{.}, such as \code{99 = 'Unknown'}, asciiSetupReader 3.0.0
+returned the label text \code{"Unknown"}, where datparser gives \code{NA}.
+Use \code{recodes = "tagged"} or \code{"none"} to keep it.
 \item \code{select_columns}: \code{col_select}, which takes the setup's names.
 \item \code{missing_values = "active"}: the default. \code{"all"}: also set
 \code{include_commented_recodes = TRUE}. \code{"none"}: \code{recodes = "none"}

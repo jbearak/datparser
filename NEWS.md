@@ -5,12 +5,20 @@ what `read_fixed_width()` returns; this file says when one does.
 
 ## Documentation
 
-* New help pages: `?datparser`, `?datparser_setup` (the SAS statements
-  the reader runs, skips and stops at), `?datparser_missing`,
-  `?datparser_conditions` (warnings and errors) and `?datparser_nsfg`
-  (reading CDC's NSFG files).
+* New help pages: `?datparser` (troubleshooting, speed and memory, how
+  the package is tested, and a guide for asciiSetupReader users),
+  `?datparser_setup` (the SAS statements the reader runs, skips and
+  stops at), `?datparser_missing`, `?datparser_conditions` (warnings
+  and errors) and `?datparser_nsfg` (reading CDC's NSFG files, with a
+  table pairing each setup with its data file).
+* The help now says what was undocumented or misstated before:
+  statements inside an `IF ... THEN DO;` block run on every record;
+  column types and the warnings about bad values cover every record the
+  setup keeps, not only the rows `skip` and `n_max` return; columns
+  count bytes; `RECFM=FB` works like `RECFM=F`.
 * `scripts/bench-fixed-width.R` times `read_fixed_width()` against
-  asciiSetupReader and readr; the README gives its results.
+  asciiSetupReader and readr on a long and a wide file and measures
+  peak memory; the README and `?datparser` give its results.
 
 ## New features
 

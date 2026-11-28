@@ -59,15 +59,18 @@ by their text.
 
 \code{haven::labelled(x, attr(x, "labels"))} makes a column into haven's
 class. \code{haven::as_factor()} on that gives a factor with a level for
-each label, tagged NAs included, so the reasons stay apart; called on
-the plain column, it ignores the labels.
+each label text, those on tagged NAs included, so reasons with
+different labels stay apart. Tagged NAs with the same text share a
+level, and one with no label is \code{NA}; when the letter itself matters,
+keep the numeric column and use \code{\link[haven:na_tag]{haven::na_tag()}}. Called on the plain
+column, \code{haven::as_factor()} ignores the labels.
 
 With \code{factors = TRUE}, each column with a value label on at least one
 code that is not missing becomes a factor. A factor cannot hold tagged
 NAs, so they become plain \code{NA}, with a warning of class
 \code{datparser_extended_missing} unless \code{warn_extended_missing = FALSE}.
-A column whose labels are all on tagged NAs stays a double and keeps
-its tags. To have both, read with \code{factors = FALSE} and make the
+A column whose labels are all on tagged NAs is not turned into a
+factor: it keeps its type and any tags in the rows returned. To have both, read with \code{factors = FALSE} and make the
 factor yourself, keeping the numeric column.
 }
 

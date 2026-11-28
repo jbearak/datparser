@@ -52,7 +52,9 @@
 #'   `IF A = 1 THEN DO; IF B = 9 THEN B = .; END;`, every `B` of 9
 #'   becomes missing, whatever `A` is. Check the warnings for `DO` and,
 #'   if this matters, read with `recodes = "none"` or rewrite the setup
-#'   as one `IF A = 1 AND B = 9 THEN B = .;`.
+#'   as one `IF A = 1 AND B = 9 THEN B = .;`. That form is not a recode
+#'   (it tests two variables), so it runs under every `recodes` mode and
+#'   gives a plain `NA`, never a tagged one.
 #' - Assignments other than `X = INPUT(S, w.)`, such as `X = Y * 2`.
 #' - `LABEL`, `FORMAT` or `IF` naming a variable that no `INPUT` defines.
 #' - Any other statement in the data step, such as `DROP`, `KEEP`,
@@ -96,8 +98,9 @@
 #' the part that is there.
 #'
 #' Columns and `INPUT()` widths count bytes, not characters. In a UTF-8
-#' file, a column boundary inside a multi-byte character gives a
-#' replacement character (`U+FFFD`).
+#' file, a column boundary inside a multi-byte character gives a string
+#' column a replacement character (`U+FFFD`), and a numeric column a
+#' missing value counted as not a number.
 #'
 #' The setup and the data are each read as UTF-8 when the whole file is
 #' valid UTF-8, and as Windows-1252 otherwise.
@@ -156,15 +159,18 @@ NULL
 #'
 #' `haven::labelled(x, attr(x, "labels"))` makes a column into haven's
 #' class. `haven::as_factor()` on that gives a factor with a level for
-#' each label, tagged NAs included, so the reasons stay apart; called on
-#' the plain column, it ignores the labels.
+#' each label text, those on tagged NAs included, so reasons with
+#' different labels stay apart. Tagged NAs with the same text share a
+#' level, and one with no label is `NA`; when the letter itself matters,
+#' keep the numeric column and use [haven::na_tag()]. Called on the plain
+#' column, `haven::as_factor()` ignores the labels.
 #'
 #' With `factors = TRUE`, each column with a value label on at least one
 #' code that is not missing becomes a factor. A factor cannot hold tagged
 #' NAs, so they become plain `NA`, with a warning of class
 #' `datparser_extended_missing` unless `warn_extended_missing = FALSE`.
-#' A column whose labels are all on tagged NAs stays a double and keeps
-#' its tags. To have both, read with `factors = FALSE` and make the
+#' A column whose labels are all on tagged NAs is not turned into a
+#' factor: it keeps its type and any tags in the rows returned. To have both, read with `factors = FALSE` and make the
 #' factor yourself, keeping the numeric column.
 #'
 #' @section Recodes the setup has commented out:
@@ -270,8 +276,9 @@ NULL
 #'   codes to `.` than it has letters `.a` to `.z` free;
 #' - a `col_select` naming a column the setup does not define gives
 #'   tidyselect's error (class `vctrs_error_subscript_oob`);
-#' - a missing file, or an argument of the wrong type, gives an error
-#'   that names it.
+#' - a missing file gives an error that names it, and an argument of
+#'   the wrong type gives an error. `tidyselect::any_of()` in
+#'   `col_select` skips names the setup lacks instead of stopping.
 #'
 #' @examples
 #' dir <- tempfile()
@@ -372,14 +379,23 @@ NULL
 #' would.
 #'
 #' @section Checking a read:
-#' - Compare `nrow()` with the number of respondents or pregnancies in
-#'   CDC's codebook for the cycle.
-#' - Look at `attr(df, "warnings")`. Many reads give some: `VALUE`
-#'   ranges such as `1-5 = '...'` are skipped, so those codes have no
-#'   label. A warning that records are short, or that many values are not
-#'   numbers, means the setup and data file do not match.
-#' - Spot-check a variable you know: `table(df$X, useNA = "ifany")`
-#'   against the codebook's frequencies, and `attr(df$X, "labels")`.
+#' With `resp` read as above:
+#' ```
+#' nrow(resp)                        # against the count in CDC's codebook
+#' anyDuplicated(resp$CASEID)        # 0: one row per respondent
+#' attr(resp, "warnings")            # what the reader skipped
+#' table(resp$X, useNA = "ifany")    # for a variable X you know
+#' attr(resp$X, "labels")
+#' ```
+#' CDC's user guide and codebook for each cycle, on the NSFG pages of
+#' CDC's site, give the number of respondents and pregnancies and each
+#' variable's frequencies.
+#'
+#' Many reads warn: `VALUE` ranges such as `1-5 = '...'` are skipped, so
+#' those codes have no label. A warning that many records are short, or
+#' that many values are not numbers, is a reason to check that the setup
+#' and data file are a pair (table above) and to look at the fields
+#' named.
 #'
 #' @section Keeping why a value is missing:
 #' The setups recode answers such as "don't know" and "refused" to `.`.

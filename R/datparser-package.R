@@ -14,10 +14,13 @@
 #' them and prints the result. With your own files:
 #' ```
 #' df <- read_fixed_width("survey.dat", "survey.sas")
-#' attr(df$KIDS, "label")    # a variable label
-#' attr(df$KIDS, "labels")   # value labels: codes named by their text
-#' attr(df, "warnings")      # what the reader skipped, or NULL
+#' attr(df$KIDS, "label", exact = TRUE)   # a variable label
+#' attr(df$KIDS, "labels")                 # value labels: codes named by their text
+#' attr(df, "warnings")                    # what the reader skipped, or NULL
 #' ```
+#' Write `exact = TRUE` when asking for `"label"`: without it, `attr()`
+#' returns the `"labels"` attribute for a column that has value labels
+#' but no variable label.
 #'
 #' @section Help topics:
 #' - [read_fixed_width()]: the function, its arguments and what it
@@ -34,10 +37,15 @@
 #' `news(package = "datparser")` lists the changes in each version.
 #'
 #' @section Troubleshooting:
-#' - *A warning says records are shorter than a column, or many values
-#'   are not numbers.* The data file is probably not the one the setup
-#'   describes. The warning names the first bad record;
-#'   `readLines(file, n = ...)` shows the raw lines.
+#' - *A warning says many records are shorter than a column.* The data
+#'   file may not be the one the setup describes, or its lines may have
+#'   lost trailing blanks. The warning gives the count and the column;
+#'   `readLines(file, n = 5)` shows the first lines (for `RECFM=F` files,
+#'   which have no line breaks, `readChar(file, n)` shows the first `n`
+#'   bytes).
+#' - *A warning says values are not numbers.* It names the variable and
+#'   the first record with such a value. Check that the setup and data
+#'   file are a pair, then look at that record's columns.
 #' - *No value labels.* Check that a `FORMAT` statement gives the
 #'   variable a format that a `VALUE` statement defines, and that
 #'   `commented_formats = TRUE` if they are in a comment. Pass every file
@@ -45,8 +53,9 @@
 #' - *Tagged NAs became plain `NA`.* `factors = TRUE` does that. Read with
 #'   `factors = FALSE`; then
 #'   `haven::as_factor(haven::labelled(x, attr(x, "labels")))` gives a
-#'   factor with a level for each reason. `haven::as_factor(x)` on the
-#'   plain column ignores the labels.
+#'   factor with a level for each label text ([datparser_missing] has the
+#'   details). `haven::as_factor(x)` on the plain column ignores the
+#'   labels.
 #' - *Values became missing under a `DO` block.* The reader skips
 #'   `IF ... THEN DO;` but runs the statements inside it on every record;
 #'   see [datparser_setup].
@@ -56,20 +65,34 @@
 #'   not pointer controls, informats or list input.
 #'
 #' @section Speed and memory:
-#' On one million records of 31 columns (63 MB), a full read took 0.22 s
-#' on an Apple M-series Mac, and 0.07 s for five columns with
-#' `col_select`; asciiSetupReader 3.0.0 took 1.58 s and `readr::read_fwf()`
-#' 0.68 s (`scripts/bench-fixed-width.R` in the GitHub repository).
+#' `scripts/bench-fixed-width.R` in the GitHub repository times two
+#' synthetic files on an Apple M-series Mac (best of three runs):
+#'
+#' | Reader | Long | Wide |
+#' |---|---|---|
+#' | datparser | 0.22 s | 0.17 s |
+#' | datparser, 5 columns | 0.06 s | 0.02 s |
+#' | asciiSetupReader 3.0.0 | 1.60 s | 3.88 s |
+#' | readr `read_fwf()` | 0.16 s | 1.06 s |
+#'
+#' The long file is 1,000,000 records of 31 columns (63 MB); the wide one
+#' is 10,000 records of 3,000 columns (60 MB). datparser and
+#' asciiSetupReader also apply the setup's labels and recodes; readr was
+#' given the column positions and reads only the values.
 #'
 #' The reader holds in memory the whole data file, an index of its
 #' records (24 bytes each), the text of every kept record for each string
-#' column selected, and the columns it returns. `skip` and `n_max` limit
-#' the rows returned, not the scan, so they save little time or memory;
-#' `col_select` saves both.
+#' column selected, and the columns it returns. `col_select` cuts both
+#' the scan and the columns. `skip` and `n_max` cut only the columns
+#' returned: every kept record is still scanned. On the files above, a
+#' full read peaked at 288 MB and 255 MB above R's own use, `n_max = 0`
+#' at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 #'
-#' Large files are read on up to three threads (on x86, half the
-#' processor count, up to three). The environment variable `DTA_THREADS`
-#' sets the most, such as `Sys.setenv(DTA_THREADS = 1)` for one.
+#' Large files are read on several threads: by default up to three (on
+#' x86, half the processor count, up to three). The environment variable
+#' `DTA_THREADS`, named for the dta-parser project the reader comes from,
+#' sets the number, up to the processor count: `Sys.setenv(DTA_THREADS = 1)`
+#' uses one.
 #'
 #' @section How it is tested:
 #' Expected values come from other open-source readers: asciiSetupReader
@@ -92,9 +115,13 @@
 #' give it, with no setup file. [haven::labelled()] and [haven::na_tag()]
 #' work on the columns datparser returns.
 #'
-#' Coming from asciiSetupReader's `read_ascii_setup()`:
+#' Coming from asciiSetupReader's `read_ascii_setup()`, these arguments
+#' roughly correspond:
 #' - `use_value_labels = TRUE` (its default): `factors = TRUE` gives the
-#'   label text, as factor levels.
+#'   label text, as factor levels. For a code that the setup both labels
+#'   and recodes to `.`, such as `99 = 'Unknown'`, asciiSetupReader 3.0.0
+#'   returned the label text `"Unknown"`, where datparser gives `NA`.
+#'   Use `recodes = "tagged"` or `"none"` to keep it.
 #' - `select_columns`: `col_select`, which takes the setup's names.
 #' - `missing_values = "active"`: the default. `"all"`: also set
 #'   `include_commented_recodes = TRUE`. `"none"`: `recodes = "none"`

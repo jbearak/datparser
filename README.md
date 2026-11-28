@@ -18,8 +18,9 @@ From the setup it takes:
 
 The codes stay numbers, with the labels in attributes that haven
 understands. The reading is done in Rust (`src/rust`), which uses no
-crates from crates.io. On a million-record file it is about seven times
-as fast as asciiSetupReader ([Speed and memory](#speed-and-memory)).
+crates from crates.io. It reads a million-record file about seven
+times as fast as asciiSetupReader, and a 3,000-column file over twenty
+times as fast ([Speed and memory](#speed-and-memory)).
 
 Contents: [Install](#install) ·
 [Read a file](#read-a-file) ·
@@ -140,7 +141,8 @@ for a number.
 
 `col_select` takes column names or a tidyselect expression, and the
 columns come back in the order selected. The reader scans only those
-columns, and warns about bad numbers only in them; the setup's own
+columns (and the fields the setup's statements need), and warns about
+bad numbers only in them; the setup's own
 warnings and the check for short records still cover every column.
 `skip` and `n_max` count the records the setup keeps, and limit the rows
 returned, not the scan.
@@ -290,7 +292,7 @@ setups use. `?datparser_setup` has the full list.
 | `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap. |
 | `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. |
 | `IF cond THEN DELETE;` `ELSE INPUT ...;` | Record selection, before `skip` and `n_max` count. |
-| `IF cond THEN X = value;` | Runs: recodes as `recodes` says, other assignments always. |
+| `IF cond THEN X = value;` | Runs: recodes as `recodes` says; other assignments under every mode, if the order rules allow them. |
 | `X = INPUT(S, w.);` | A number made from the first `w` bytes of a string variable. |
 | `LABEL` | Variable labels. |
 | `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. |
@@ -316,8 +318,9 @@ check those variables, or rewrite the block as
 A read stops with an error at an `INPUT` form other than column input
 (pointer controls such as `@10`, informats such as `X 8.2`, list
 input), a setup with no `INPUT`, a name read both as a string and as a
-number, a quoted string that is not closed, `RECFM=F` without a
-positive `LRECL`, a data file that is not whole `RECFM=F` records, or a
+number, a quoted string that is not closed, `RECFM=F` or `FB` without
+a positive `LRECL`, a data file that is not whole records of that
+length, or a
 data-step order the reader cannot run in setup order: for example, a
 condition that reads a variable an earlier statement assigned.
 `?datparser_setup` lists them all.
@@ -380,30 +383,41 @@ error.
 
 ## Speed and memory
 
-`scripts/bench-fixed-width.R` repeats the 200 records of
-`compat/fixed_width/synthetic.sas`'s data to a million (63 MB, 31
-columns) and reads them three ways, keeping the best of three runs.
-On an Apple M-series Mac with R 4.6.2:
+`scripts/bench-fixed-width.R` reads two synthetic files and keeps the
+best of three runs. The long file repeats the 200 records of
+`compat/fixed_width/synthetic.dat` to a million; the wide file has
+10,000 records of 3,000 labelled two-digit variables, about the shape
+of an NSFG respondent file. On an Apple M-series Mac with R 4.6.2:
 
-| Reader | Time |
-|---|---|
-| `datparser::read_fixed_width()` | 0.22 s |
-| `datparser::read_fixed_width()`, 5 columns with `col_select` | 0.07 s |
-| `asciiSetupReader::read_ascii_setup()` 3.0.0 | 1.58 s |
-| `readr::read_fwf()` 2.2.0, columns only, no labels | 0.68 s |
+| Reader | Long: 1,000,000 × 31, 63 MB | Wide: 10,000 × 3,000, 60 MB |
+|---|---|---|
+| `datparser::read_fixed_width()` | 0.22 s | 0.17 s |
+| the same, 5 columns with `col_select` | 0.06 s | 0.02 s |
+| `asciiSetupReader::read_ascii_setup()` 3.0.0 | 1.60 s | 3.88 s |
+| `readr::read_fwf()` 2.2.0 | 0.16 s | 1.06 s |
 
-The three full reads use the same 31 column positions. readr was
-given them; the other two read them from the setup and also applied
-the labels and recodes.
+datparser and asciiSetupReader read the column positions from the setup
+and also apply its labels and recodes. readr was given the same
+positions and reads only the values, which is why it can be faster on
+the long file.
 
 The reader holds in memory the whole data file, an index of its records
 (24 bytes each), the text of every kept record for each string column
-selected, and the columns it returns. `col_select` saves time and
-memory: the reader does not scan or return the columns you leave out.
-`skip` and `n_max` limit the rows returned but not the scan, so they
-save little. Large files are read on up to three threads (on x86, half
-the processor count, up to three). Set the environment variable
-`DTA_THREADS` to change the most; `DTA_THREADS=1` uses one.
+selected, and the columns it returns. `col_select` cuts both the scan
+and the columns returned. `skip` and `n_max` cut only the columns
+returned: every kept record is still scanned. Peak memory above R's own
+use, from the same script:
+
+| Read | Long | Wide |
+|---|---|---|
+| full | 288 MB | 255 MB |
+| `n_max = 0` | 147 MB | 89 MB |
+| 5 columns | 133 MB | 87 MB |
+
+Large files are read on several threads: by default up to three (on
+x86, half the processor count, up to three). The environment variable
+`DTA_THREADS`, named for dta-parser, where the reader began, sets the
+number, up to the processor count; `DTA_THREADS=1` uses one.
 
 ## Reading the NSFG
 
@@ -438,23 +452,31 @@ repository, and nothing made from them may be committed to it.
 
 ## Troubleshooting
 
-- **Many values are `NA`, or a warning says records are shorter than a
-  column.** The data file is probably not the one the setup describes:
-  check the stem, and for 1976 and 1982 that you used the setup for the
-  record type you want.
+- **Many values are `NA`, or a warning says many records are shorter
+  than a column.** The data file may not be the one the setup
+  describes: check the pair against the table in `?datparser_nsfg`, and
+  for 1976 and 1982 that you used the setup for the record type you
+  want. The warning gives only a count and a column;
+  `readLines(file, n = 5)` shows the first lines, or
+  `readChar(file, n)` the first `n` bytes of a file without line
+  breaks.
 - **A warning says values are not numbers.** The columns in `INPUT` are
   off, or the field holds text. The warning names the variable and the
-  first record; `readLines(file, n = ...)` shows the raw line.
+  first record with such a value.
 - **No value labels.** Check that the setup's `FORMAT` statement names
   the variable, and that `commented_formats` is `TRUE` if the formats
   are in a comment. For a 2002-style setup, pass every file.
 - **Tagged NAs vanished.** `factors = TRUE` turns them into plain `NA`.
   Read with `factors = FALSE`, then
   `haven::as_factor(haven::labelled(x, attr(x, "labels")))` gives a
-  factor with a level for each reason. `haven::as_factor(x)` on the
-  plain column ignores the labels.
+  factor with a level for each label text; tagged NAs with the same
+  text share one. `haven::as_factor(x)` on the plain column ignores
+  the labels.
 - **Values became missing that should not have.** Look for `DO` in the
   warnings: the statements inside a `DO` block run on every record.
+- **`attr(x, "label")` returns codes.** Without `exact = TRUE`, `attr()`
+  matches `"labels"` when a column has value labels but no variable
+  label. Use `attr(x, "label", exact = TRUE)`.
 - **`recodes = "tagged"` stops.** A variable recodes more distinct codes
   to `.` than it has letters `.a` to `.z` free. Use `recodes = "setup"`.
 - **"INPUT form not supported".** The setup uses pointer controls,
@@ -476,7 +498,7 @@ involved.
 | Record-type selection | yes | no | no | no |
 | `RECFM=F` (no line breaks) | yes | no | no | no |
 | A setup in several files | yes | no | no | n/a |
-| Time for the benchmark above | 0.22 s | 1.58 s | not run | 0.68 s |
+| Long and wide benchmark above | 0.22 s, 0.17 s | 1.60 s, 3.88 s | not run | 0.16 s, 1.06 s (values only) |
 
 The asciiSetupReader and SAScii cells were checked by running
 asciiSetupReader 3.0.0 and SAScii 1.0.2 on small setups of each kind.
@@ -484,6 +506,24 @@ On a setup that selects a record type, asciiSetupReader returned every
 record and only the selecting variable; SAScii stopped with an error on
 that setup and on `RECFM=F`.
 Use asciiSetupReader for SPSS setups, and readr when there is no setup.
+
+Coming from asciiSetupReader's `read_ascii_setup()`, these arguments
+roughly correspond:
+
+| asciiSetupReader | datparser |
+|---|---|
+| `use_value_labels = TRUE` (default) | `factors = TRUE` |
+| `use_value_labels = FALSE` | `factors = FALSE` (default) |
+| `select_columns` | `col_select`, with the setup's names |
+| `missing_values = "all"` (default) | `include_commented_recodes = TRUE` |
+| `missing_values = "active"` | the default |
+| `missing_values = "none"` | `recodes = "none"` (other `IF` statements still run) |
+| `use_clean_names = TRUE` (default) | no equivalent: names stay the setup's, labels go in `attr(x, "label")` |
+
+One difference: for a code the setup both labels and recodes to `.`,
+such as `99 = 'Unknown'`, asciiSetupReader 3.0.0 returned the label
+text `"Unknown"`, where datparser gives `NA`. `recodes = "tagged"` keeps
+the label on a tagged NA, and `recodes = "none"` keeps the code.
 
 ## Tests and the oracle
 
@@ -512,7 +552,8 @@ fixed-width reads is asciiSetupReader (MIT), with haven for tagged NAs
   text, and allows a difference only where CDC's programs or the
   `.dta` storage type explain it (single-precision storage, a code
   CDC's SAS and Stata programs label differently, or a value the SAS
-  setup's data step changes). It runs
+  setup's data step changes, adds or reads as a record type). Variable
+  labels are reported, not compared. It runs
   only when `NSFG_DIR`, `NSFG_SETUP_DIR`, `NSFG_STATA_DIR` and
   `NSFG_DTA_DIR` are set, against the dtaparser commit pinned in
   `tests/testthat/nsfg-counterpart.dcf`; the file says how. dta-parser

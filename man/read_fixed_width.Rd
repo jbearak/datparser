@@ -41,7 +41,9 @@ back in the order selected. The reader scans only these columns
 (and the fields the setup's statements need), and warns about
 values that are not numbers only in them; the setup's own warnings
 and the check for short records still cover every column. A name the
-setup does not define is an error.}
+setup does not define is an error, unless it is given through
+\code{tidyselect::any_of()}. Columns keep the setup's names: naming them
+in \code{col_select}, as in \code{c(new = B)}, does not rename them.}
 
 \item{skip}{The number of rows to leave out at the start, counted
 among the records the setup keeps: a number of 0 or more, rounded
@@ -69,8 +71,9 @@ out so that SAS users without CDC's format catalog can run the file
 as published; the value labels are still there, so this is \code{TRUE} by
 default. Only a comment that holds nothing but such a step or
 statement is read; one that mentions \verb{PROC FORMAT} in prose stays a
-comment. \code{FALSE} reads every comment as a comment, so those files
-have no value labels.}
+comment. \code{FALSE} reads no such comment as code, so those files have
+no value labels. (\code{include_commented_recodes} decides on its own
+whether comments holding recodes are read.)}
 
 \item{include_commented_recodes}{Whether to also apply the
 missing-value recodes that the setup has commented out, such as
@@ -120,7 +123,11 @@ last, without a warning. A value label with stray quotes, such as
 \verb{2 = ""DAY AFTER" PILL"}, as in one of CDC's 2002 setups (the opening
 inner quote doubled, the closing one not), is read from its first
 quote to the last on its line, with a warning, when the rest of
-that line has no \code{=}; the next value keeps its own label.
+that line has no \code{=} and ends with a quoted string; the next value
+keeps its own label.
+
+Large files are read on several threads; see the "Speed and memory"
+section of \link{datparser} for \code{DTA_THREADS}.
 }
 \description{
 Reads fixed-width ASCII data, such as the National Survey of Family
