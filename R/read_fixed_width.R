@@ -44,6 +44,34 @@
 #'   statement is read; one that mentions `PROC FORMAT` in prose stays a
 #'   comment. `FALSE` reads every comment as a comment, so those files
 #'   have no value labels.
+#' @param include_commented_recodes Whether to also apply the
+#'   missing-value recodes that the setup has commented out, such as
+#'   `/* IF (X = 9) THEN X = .; */`. `FALSE` by default, unlike
+#'   `commented_formats`, because these change values. (asciiSetupReader
+#'   applies such rules by default; its `missing_values = "active"` leaves
+#'   them out, as this default does.) `recodes` still says what a recode
+#'   becomes, so with `recodes = "none"` this has no effect.
+#'
+#'   A comment supplies recodes when it is a block comment (`/* ... */`)
+#'   between statements or a comment statement (`* ... ;`), in the DATA
+#'   step after its `INPUT`, and every statement in it sets a variable to
+#'   missing (`IF ... THEN X = .;`). A comment that also holds anything
+#'   else (prose, a starred line, `DO`, `ELSE`, other SAS) stays a
+#'   comment, with a warning if it held such a rule, so an example or a
+#'   rule inside a commented-out `DO` block is not run. A rule is read
+#'   when it has the form the reader runs as a recode:
+#'   `IF X = a OR X = b ... THEN X = .` (or `.A` to `.Z`), on one numeric
+#'   variable. Other rules (`IN` lists, ranges such as `X >= 97`, `AND`, a
+#'   test of another variable, a string set to blank) are skipped with a
+#'   warning. Read rules take their place in the setup's order, so under
+#'   `recodes = "tagged"` their codes take letters among the live ones,
+#'   which can change the letters of live codes. A code that a live recode
+#'   of the same variable names keeps the live recode. A commented rule
+#'   never makes a read fail: one that would break the order of the
+#'   setup's statements, or need more letters than `.a` to `.z` under
+#'   `"tagged"`, is skipped with a warning. With `recodes = "setup"`, a
+#'   code recoded to `.` loses its value label; `"tagged"` keeps it, on
+#'   the code's letter.
 #' @return A tibble. Numeric columns take the smallest type that holds
 #'   their values: integers when every value is a whole number within
 #'   -2,147,483,647 to 2,147,483,620, doubles otherwise, and doubles when
@@ -97,19 +125,22 @@
 #' @export
 read_fixed_width <- function(file, setup, recodes = c("setup", "tagged", "none"), col_select = NULL,
                              skip = 0, n_max = Inf, factors = FALSE,
-                             warn_extended_missing = TRUE, commented_formats = TRUE) {
+                             warn_extended_missing = TRUE, commented_formats = TRUE,
+                             include_commented_recodes = FALSE) {
   recodes <- match.arg(recodes)
   if (!is.character(setup) || length(setup) == 0) stop("`setup` must be one or more paths")
   if (!isTRUE(commented_formats) && !isFALSE(commented_formats)) {
     stop("`commented_formats` must be TRUE or FALSE")
   }
+  if (!rlang::is_bool(include_commented_recodes)) stop("`include_commented_recodes` must be TRUE or FALSE")
   if (!is.numeric(skip) || length(skip) != 1 || is.na(skip) || skip < 0) stop("skip must be a number >= 0")
   if (!is.numeric(n_max) || length(n_max) != 1 || is.na(n_max) || n_max < 0) stop("n_max must be a number >= 0")
   if (!rlang::is_bool(factors)) stop("factors must be TRUE or FALSE")
   if (!rlang::is_bool(warn_extended_missing)) stop("warn_extended_missing must be TRUE or FALSE")
   file <- normalizePath(file, mustWork = TRUE)
   setup <- normalizePath(setup, mustWork = TRUE)
-  parsed <- .Call(C_fw_setup, setup, commented_formats)
+  # Under recodes = "none" no commented statement is even classified.
+  parsed <- .Call(C_fw_setup, setup, commented_formats, include_commented_recodes && recodes != "none")
   names <- .Call(C_fw_names, parsed)
   cols <- select_columns(rlang::enquo(col_select), names)
   read <- .Call(C_fw_read, parsed, file, recodes, as.integer(cols - 1L), floor(skip), floor(n_max))

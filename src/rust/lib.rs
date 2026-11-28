@@ -95,6 +95,7 @@ pub unsafe extern "C" fn datparser_setup(
     setups: *const *const c_char,
     nsetups: usize,
     commented_formats: c_int,
+    commented_recodes: c_int,
     out: *mut *mut Setup,
     err: *mut c_char,
     err_len: usize,
@@ -102,7 +103,7 @@ pub unsafe extern "C" fn datparser_setup(
     guard(err, err_len, || {
         let bytes = read_setups(setups, nsetups)?;
         let refs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
-        let setup = FixedWidthSetup::parse(&refs, commented_formats != 0).map_err(|e| e.to_string())?;
+        let setup = FixedWidthSetup::parse_with(&refs, commented_formats != 0, commented_recodes != 0).map_err(|e| e.to_string())?;
         let names = setup.names().map(str::to_string).collect();
         *out = Box::into_raw(Box::new(Setup { setup, names }));
         Ok(())

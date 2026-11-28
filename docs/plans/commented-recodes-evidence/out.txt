@@ -1,0 +1,49 @@
+-- all 
+In 's.sas', the missing values starting on line 12 are commented out, but they were still set to NA, as in earlier versions: 10 values in 7 columns (A, B, D, G, H, J, S). Use missing_values = "active" to only use missing values that aren't commented out, or missing_values = "none" to use none.
+In 's.sas', 1 missing value statement couldn't be read and was skipped (only "IF v = ... THEN v = .;" forms that set the column they test to missing are used): "IF A = 1 THEN I = .".
+In 's.sas', 1 statement changes values rather than marking them missing, so it wasn't applied (asciiSetupReader reads a setup file's layout, labels and missing values, not other changes to the data): "IF J = 2 THEN J = 3".
+  ID  A  B  C  D E F  G  H I  J  K    S
+1  1 NA NA NA NA 6 5 NA NA 8 NA NA <NA>
+2  2  1  1  1  1 1 1  1  1 1  2  5   ab
+3  3  0 NA  2  2 2 2 NA NA 2  1  1   cd
+-- active 
+In 's.sas', 1 missing value statement couldn't be read and was skipped (only "IF v = ... THEN v = .;" forms that set the column they test to missing are used): "IF A = 1 THEN I = .".
+In 's.sas', 1 statement changes values rather than marking them missing, so it wasn't applied (asciiSetupReader reads a setup file's layout, labels and missing values, not other changes to the data): "IF J = 2 THEN J = 3".
+  ID A  B  C D E F G H I J  K  S
+1  1 9 98 NA 8 6 5 3 7 8 9 NA zz
+2  2 1  1  1 1 1 1 1 1 1 2  5 ab
+3  3 0 99  2 2 2 2 4 9 2 1  1 cd
+-- none 
+In 's.sas', 1 statement changes values rather than marking them missing, so it wasn't applied (asciiSetupReader reads a setup file's layout, labels and missing values, not other changes to the data): "IF J = 2 THEN J = 3".
+  ID A  B C D E F G H I J K  S
+1  1 9 98 7 8 6 5 3 7 8 9 4 zz
+2  2 1  1 1 1 1 1 1 1 1 2 5 ab
+3  3 0 99 2 2 2 2 4 9 2 1 1 cd
+-- all, labels
+In 's.sas', the missing values starting on line 12 are commented out, but they were still set to NA, as in earlier versions: 7 values in 5 columns (D, G, H, J, S). Use missing_values = "active" to only use missing values that aren't commented out, or missing_values = "none" to use none.
+In 's.sas', 1 missing value statement couldn't be read and was skipped (only "IF v = ... THEN v = .;" forms that set the column they test to missing are used): "IF A = 1 THEN I = .".
+In 's.sas', 1 statement changes values rather than marking them missing, so it wasn't applied (asciiSetupReader reads a setup file's layout, labels and missing values, not other changes to the data): "IF J = 2 THEN J = 3".
+  ID       A       B  C  D E F  G  H I  J  K    S
+1  1 Refused      DK NA NA 6 5 NA NA 8 NA NA <NA>
+2  2     One      01  1  1 1 1  1  1 1  2  5   ab
+3  3       0 Unknown  2  2 2 2 NA NA 2  1  1   cd
+$missing
+   variable         values commented
+1         A              9      TRUE
+2         B             98      TRUE
+3         B             99      TRUE
+4         D              8      TRUE
+5         G              3      TRUE
+6         G              4      TRUE
+7         H 7 thru highest      TRUE
+8         J              9      TRUE
+9         K              4     FALSE
+10        S             zz      TRUE
+11        C              7     FALSE
+
+$skipped_missing
+[1] "IF A = 1 THEN I = ."
+
+$recodes
+[1] "IF J = 2 THEN J = 3"
+

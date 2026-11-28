@@ -97,7 +97,20 @@ fn try_read_files(setups: &[&str], data: &[u8], recodes: Recodes, commented_form
 
 /// Read every variable, as R's datparser does with no `col_select`.
 fn try_read_bytes(setups: &[&[u8]], data: &[u8], recodes: Recodes, commented_formats: bool) -> fixed_width::Result<Got> {
-    let setup = FixedWidthSetup::parse(setups, commented_formats)?;
+    got(FixedWidthSetup::parse(setups, commented_formats)?, data, recodes)
+}
+
+/// Read with commented-out recodes (`parse_with`), formats read too.
+fn try_read_commented(setups: &[&str], data: &str, recodes: Recodes) -> fixed_width::Result<Got> {
+    let setups: Vec<&[u8]> = setups.iter().map(|s| s.as_bytes()).collect();
+    got(FixedWidthSetup::parse_with(&setups, true, true)?, data.as_bytes(), recodes)
+}
+
+fn read_commented(setup: &str, data: &str, recodes: Recodes) -> Got {
+    try_read_commented(&[setup], data, recodes).unwrap()
+}
+
+fn got(setup: FixedWidthSetup, data: &[u8], recodes: Recodes) -> fixed_width::Result<Got> {
     let (fw, warnings) = FixedWidth::read(setup, data.into(), recodes, None)?;
     let ks = 0..fw.ncols();
     let mut sets: Vec<ValueLabelSet> = Vec::new();
@@ -860,4 +873,311 @@ fn tagged_matches_ascii_setup_reader_and_haven() {
         let got = if g.set_of[g.k(name)].is_empty() { Vec::new() } else { g.value_labels(name) };
         assert_eq!(got, want, "{name}");
     }
+}
+
+// ---------------------------------------------------------------------
+// Commented-out missing-value recodes (`parse_with(.., true)`)
+
+/// A setup in the style of ICPSR's, whose missing-value recodes are
+/// commented out, with one live recode (of C).
+const RECODES: &str = "PROC FORMAT;
+  VALUE af 1='One' 9='Refused';
+  VALUE bf 97='Refused' 98='DK' 99='NA';
+RUN;
+DATA;
+INFILE 'x.dat' LRECL=10;
+INPUT ID 1-2 A 3 B 4-5 C 6 D 7 E 8 F 9-10;
+LABEL A = 'Ay';
+FORMAT A af. B bf.;
+* USER-DEFINED MISSING VALUES RECODE TO SAS SYSMIS;
+/*
+IF (A = 9) THEN A = .;
+IF (B = 98 OR B = 99) THEN B = .;
+*/
+/* IF D = 7 THEN D = .A; */
+* IF E = 8 THEN E = .;
+/* IF F EQ -9 | F = 99 THEN F = . */
+IF C = 7 THEN C = .;
+RUN;
+";
+
+const RECODES_DATA: &str = "01998778-9\n02101111 1\n0309722299\n";
+
+#[test]
+fn commented_recodes_are_read_only_when_asked() {
+    // Off (and through `parse`): only C's live recode.
+    let off = read(RECODES, RECODES_DATA, Recodes::Setup);
+    assert!(off.warnings.is_empty(), "{:?}", off.warnings);
+    assert_eq!(off.nums("A"), [Ok(9.0), Ok(1.0), Ok(0.0)]);
+    assert_eq!(off.nums("B"), [Ok(98.0), Ok(1.0), Ok(97.0)]);
+    assert_eq!(off.nums("C"), [Err(missing::SYSTEM), Ok(1.0), Ok(2.0)]);
+    assert_eq!(off.nums("F"), [Ok(-9.0), Ok(1.0), Ok(99.0)]);
+    let with_false = got(FixedWidthSetup::parse_with(&[RECODES.as_bytes()], true, false).unwrap(), RECODES_DATA.as_bytes(), Recodes::Setup).unwrap();
+    assert_eq!(with_false.nums("A"), off.nums("A"));
+
+    // On: the block, the one-line block (.A), the comment statement and
+    // a final rule without `;`, with negative codes, `EQ` and `|`.
+    let on = read_commented(RECODES, RECODES_DATA, Recodes::Setup);
+    assert!(on.warnings.is_empty(), "{:?}", on.warnings);
+    let a = missing::SYSTEM;
+    assert_eq!(on.nums("A"), [Err(a), Ok(1.0), Ok(0.0)]);
+    assert_eq!(on.nums("B"), [Err(a), Ok(1.0), Ok(97.0)]);
+    assert_eq!(on.nums("C"), [Err(a), Ok(1.0), Ok(2.0)]);
+    assert_eq!(on.nums("D"), [Err(2), Ok(1.0), Ok(2.0)]);
+    assert_eq!(on.nums("E"), [Err(a), Ok(1.0), Ok(2.0)]);
+    assert_eq!(on.nums("F"), [Err(a), Ok(1.0), Err(a)]);
+    // Labels as for live recodes: a code recoded to `.` loses its label.
+    assert_eq!(on.value_labels("A"), [("1".into(), "One".into())]);
+    assert_eq!(on.value_labels("B"), [("97".into(), "Refused".into())]);
+    assert_eq!(on.label("A"), "Ay");
+
+    // "tagged": letters per variable in setup order, labels on them.
+    let t = read_commented(RECODES, RECODES_DATA, Recodes::Tagged);
+    assert_eq!(t.nums("B"), [Err(2), Ok(1.0), Ok(97.0)]);
+    assert_eq!(t.value_labels("B"), [(".a".into(), "DK".into()), (".b".into(), "NA".into()), ("97".into(), "Refused".into())]);
+    assert_eq!(t.nums("A"), [Err(2), Ok(1.0), Ok(0.0)]);
+    assert_eq!(t.value_labels("A"), [(".a".into(), "Refused".into()), ("1".into(), "One".into())]);
+
+    // "none": the same as off, values and warnings.
+    let none = read_commented(RECODES, RECODES_DATA, Recodes::None);
+    let none_off = read(RECODES, RECODES_DATA, Recodes::None);
+    for v in ["A", "B", "C", "D", "E", "F"] {
+        assert_eq!(none.nums(v), none_off.nums(v), "{v}");
+    }
+    assert_eq!(none.warnings, none_off.warnings);
+    assert_eq!(none.sets, none_off.sets);
+}
+
+/// The values of `X` in `DATA; INPUT X 1-2 Y 3; <rest>` with commented
+/// recodes read, and the warnings.
+fn x_with(rest: &str, data: &str) -> (Vec<Result<f64, u8>>, Vec<String>) {
+    let setup = format!("DATA;\nINPUT X 1-2 Y 3;\n{rest}\n");
+    let g = read_commented(&setup, data, Recodes::Setup);
+    (g.nums("X"), g.warnings.into_iter().map(|w| w.1).collect())
+}
+
+#[test]
+fn prose_and_other_commented_sas_stay_comments() {
+    let data = "911\n";
+    for rest in [
+        "/* Prose: if X is 91 then X = . would be set; don't */",
+        "/* If X was refused then X = .; */",
+        "* If X was refused then X = .;",
+        "/* IF X = 91 THEN X = 3; */",
+        "/* IF X = 91 THEN DELETE; */",
+        "/* IF X = 91 THEN Y = 3; IF Y = 1 THEN Y = 2; */",
+        "/* CDC'S note; it's here */",
+        "IF Y = 1 /* OR X = 91 */ THEN Y = .;",
+        "/* ELSE IF X = 91 THEN X = .; */",
+        "/* IF X = 91 THEN X = . OTHERWISE */",
+    ] {
+        let (x, w) = x_with(rest, data);
+        assert_eq!(x, [Ok(91.0)], "{rest}");
+        assert!(w.is_empty(), "{rest}: {w:?}");
+    }
+}
+
+#[test]
+fn a_comment_that_mixes_rules_with_anything_else_is_not_read() {
+    let data = "911\n";
+    for (rest, other) in [
+        ("/* Example only; IF X = 91 THEN X = .; */", "`Example only;`"),
+        ("/* * Example only; IF X = 91 THEN X = .; */", "`* Example only;`"),
+        ("/* IF Y = 1 THEN DO; IF X = 91 THEN X = .; END; */", "`IF Y = 1 THEN DO;`"),
+        ("/* IF X = 91 THEN X = .; IF X = 1 THEN X = 3; */", "`IF X = 1 THEN X = 3;`"),
+        ("/* IF X = 1 THEN X = .; ELSE IF X = 91 THEN X = .; */", "`ELSE IF X = 91 THEN X = .;`"),
+        // Quotes cannot pair across a `;` and hide the rule's neighbours.
+        ("/* note 'a; IF X = 91 THEN X = .; b' */", "text that is not SAS"),
+        // A heading with no `;` runs into the first rule; the second
+        // still marks the comment as one of rules.
+        ("/* Missing values:\nIF X = 91 THEN X = .;\nIF X = 92 THEN X = .; */", "`Missing values : IF X = 91 THEN X = .;`"),
+    ] {
+        let (x, w) = x_with(rest, data);
+        assert_eq!(x, [Ok(91.0)], "{rest}");
+        assert_eq!(w, [format!("line 3: skipped 1 commented missing-value rule: their comment also holds {other}")], "{rest}");
+    }
+}
+
+#[test]
+fn commented_rules_the_reader_does_not_run_are_warned_about() {
+    let setup = "DATA;\nINPUT X 1-2 Y 3 S $ 4-5;\n/*\nIF X IN (8, 9) THEN X = .;\nIF X >= 97 THEN X = .;\nIF X = 9 AND X = 9 THEN X = .;\nIF Y = 1 THEN X = .;\nIF Z = 9 THEN Z = .;\nIF S = 'zz' THEN S = ' ';\nIF X = . THEN X = .;\nIF X = 9 THEN W = .;\nIF (Z = 9) THEN X = .;\n*/\n";
+    let g = read_commented(setup, "991zz\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(99.0)]);
+    let w: Vec<&str> = g.warnings.iter().map(|w| w.1.as_str()).collect();
+    assert_eq!(
+        w,
+        [
+            "skipped commented line 4: IF X IN ( 8 , 9 ) THEN X = .; (IN lists are not read)",
+            "skipped commented line 5: IF X >= 97 THEN X = .; (ranges and AND are not read)",
+            "skipped commented line 6: IF X = 9 AND X = 9 THEN X = .; (ranges and AND are not read)",
+            "skipped commented line 7: IF Y = 1 THEN X = .; (it tests a variable other than X)",
+            "skipped commented line 8: IF Z = 9 THEN Z = .; (it sets Z, which INPUT does not define)",
+            "skipped commented line 9: IF S = 'zz' THEN S = ' '; (S is a string; only numbers are recoded)",
+            "skipped commented line 10: IF X = . THEN X = .; (it is not a recode of codes to missing)",
+            "skipped commented line 11: IF X = 9 THEN W = .; (it sets W, which INPUT does not define)",
+            "skipped commented line 12: IF ( Z = 9 ) THEN X = .; (it tests Z, which INPUT does not define)",
+        ]
+    );
+    assert!(g.kinds().iter().all(|&k| k == WarningKind::SkippedStatement));
+    // None of them is read or warned about by default.
+    assert!(read(setup, "991zz\n", Recodes::Setup).warnings.is_empty());
+}
+
+#[test]
+fn commented_rules_count_only_after_the_data_steps_input() {
+    let data = "911\n";
+    // Before INPUT, after a PROC, and in a second DATA step before its
+    // INPUT: comments, silently, even with a rule mixed in.
+    for setup in [
+        "DATA;\n/* IF X = 91 THEN X = .; */\nINPUT X 1-2 Y 3;\n",
+        "DATA;\nINPUT X 1-2 Y 3;\nRUN;\nPROC PRINT;\n/* IF X = 91 THEN X = .; */\n/* Example; IF X = 91 THEN X = .; */\n",
+        "DATA;\nINPUT X 1-2 Y 3;\nRUN;\nDATA two;\n/* IF X = 91 THEN X = .; */\n",
+        "/* IF X = 91 THEN X = .; */\nDATA;\nINPUT X 1-2 Y 3;\n",
+    ] {
+        let g = read_commented(setup, data, Recodes::Setup);
+        assert_eq!(g.nums("X"), [Ok(91.0)], "{setup}");
+        assert!(g.warnings.iter().all(|w| !w.1.contains("commented")), "{setup}: {:?}", g.warnings);
+    }
+    // After the step's RUN, as a live IF there would run.
+    let (x, _) = x_with("RUN;\n/* IF X = 91 THEN X = .; */", data);
+    assert_eq!(x, [Err(missing::SYSTEM)]);
+    // Any number of opening parentheses.
+    let (x, w) = x_with("/* IF ((X = 91)) THEN X = .; */", data);
+    assert_eq!((x, w.len()), (vec![Err(missing::SYSTEM)], 0));
+}
+
+#[test]
+fn a_comment_does_not_come_between_delete_and_else_input() {
+    let setup = "DATA;\nINPUT T 1 U 2 @;\nIF T < 2 THEN DELETE;\n/* IF U = 9 THEN U = .; */\nELSE INPUT X 3-4;\n";
+    let g = read_commented(setup, "1999\n2909\n2199\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    assert_eq!(g.nums("U"), [Err(missing::SYSTEM), Ok(1.0)]);
+    assert_eq!(g.nums("X"), [Ok(9.0), Ok(99.0)]);
+    // A rule on a variable the ELSE INPUT has yet to define is skipped.
+    let setup = setup.replace("U = 9 THEN U", "X = 9 THEN X");
+    let g = read_commented(&setup, "1999\n2909\n2199\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(9.0), Ok(99.0)]);
+    assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+}
+
+#[test]
+fn a_commented_recode_never_makes_a_setup_fail() {
+    let data = "915\n";
+    // A later live condition reads X: with the commented recode, the
+    // order would be one the reader does not run.
+    let (x, w) = x_with("/* IF X = 91 THEN X = .; */\nIF X = 91 THEN Y = 3;", data);
+    assert_eq!(x, [Ok(91.0)]);
+    assert_eq!(w, ["skipped commented line 3: IF X = 91 THEN X = .; (with it, the data-step order is one the reader does not run)"]);
+    // A record selection reads X.
+    let setup = "DATA;\nINPUT X 1-2 Y 3;\n/* IF X = 91 THEN X = .; */\nIF X = 1 THEN DELETE;\n";
+    let g = read_commented(setup, data, Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(91.0)]);
+    assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+    // INPUT() reads S before the commented recode would assign it... and
+    // a variable INPUT() makes cannot be tested.
+    let setup = "DATA;\nINPUT S $ 1-2 Y 3;\nN = INPUT(S, 2.);\n/* IF N = 91 THEN N = .; */\n";
+    let g = read_commented(setup, data, Recodes::Setup);
+    assert_eq!(g.nums("N"), [Ok(91.0)]);
+    assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+    // A live setup that fails still fails, with the error it gives alone.
+    let bad = "DATA;\nINPUT X 1-2 Y 3;\nIF X = 1 THEN Y = 2;\nIF Y = 2 THEN X = 3;\n/* IF X = 91 THEN X = .; */\n";
+    let alone = try_read(bad, data.as_bytes(), Recodes::Setup).err().unwrap().message;
+    assert_eq!(try_read_commented(&[bad], data, Recodes::Setup).err().unwrap().message, alone);
+}
+
+#[test]
+fn a_live_recode_of_the_same_code_wins() {
+    let data = "911\n921\n";
+    // Commented `.A` before a live `.`: the live recode's `.`.
+    let (x, w) = x_with("/* IF X = 91 THEN X = .A; */\nIF X = 91 THEN X = .;", data);
+    assert_eq!((x, w.len()), (vec![Err(missing::SYSTEM), Ok(92.0)], 0));
+    // Between commented recodes the first mention wins; the second keeps
+    // its other code.
+    let (x, _) = x_with("/* IF X = 91 THEN X = .B; */\n/* IF X = 91 OR X = 92 THEN X = .C; */", data);
+    assert_eq!(x, [Err(3), Err(4)]);
+    // A live recode, then a live restore, then a commented duplicate: as
+    // the live statements alone give.
+    let (x, _) = x_with("IF X = 91 THEN X = .;\nIF X = . THEN X = 91;\n/* IF X = 91 THEN X = .; */", data);
+    assert_eq!(x, [Ok(91.0), Ok(92.0)]);
+    // "tagged" wastes no letter on the duplicate.
+    let setup = "DATA;\nINPUT X 1-2;\n/* IF X = 91 THEN X = .; */\nIF X = 92 OR X = 91 THEN X = .;\n";
+    let g = read_commented(setup, data, Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(3), Err(2)]);
+}
+
+#[test]
+fn tagged_letters_take_commented_codes_in_setup_order() {
+    let data = "91\n92\n93\n";
+    let setup = "DATA;\nINPUT X 1-2;\n/* IF X = 93 THEN X = .; */\nIF X = 91 THEN X = .;\n/* IF X = 92 THEN X = .A; */\n";
+    // Off: 91 is `.a`. On: 93 comes first; `.a` is the commented `.A`'s,
+    // so 93 is `.b` and 91 `.c`.
+    assert_eq!(read(setup, data, Recodes::Tagged).nums("X"), [Err(2), Ok(92.0), Ok(93.0)]);
+    assert_eq!(read_commented(setup, data, Recodes::Tagged).nums("X"), [Err(4), Err(2), Err(3)]);
+
+    // With the live codes using every letter, a commented code or letter
+    // is skipped with a warning, not an error.
+    let codes: Vec<String> = (10..36).map(|c| format!("X = {c}")).collect();
+    let live = format!("IF {} THEN X = .;", codes.join(" OR "));
+    for comment in ["/* IF X = 91 THEN X = .; */", "/* IF X = 91 THEN X = .A; */"] {
+        let setup = format!("DATA;\nINPUT X 1-2;\n{live}\n{comment}\n");
+        let g = read_commented(&setup, "10\n35\n91\n", Recodes::Tagged);
+        assert_eq!(g.nums("X"), [Err(2), Err(27), Ok(91.0)], "{comment}");
+        assert_eq!(g.warnings.len(), 1, "{comment}: {:?}", g.warnings);
+        assert!(g.warnings[0].1.contains("than there are letters .a to .z left"), "{:?}", g.warnings);
+        // "setup" has no letters to run out of.
+        let g = read_commented(&setup, "10\n35\n91\n", Recodes::Setup);
+        assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+        assert_ne!(g.nums("X")[2], Ok(91.0));
+    }
+}
+
+#[test]
+fn commented_recodes_in_a_setup_of_several_files() {
+    let input = "DATA;\nINPUT X 1-2 Y 3;\n";
+    let missing = "\n/* IF X = 91 THEN X = .; */\n/* IF X IN (1) THEN X = .; */\n";
+    let g = try_read_commented(&[input, missing], "911\n", Recodes::Setup).unwrap();
+    assert_eq!(g.nums("X"), [Err(missing::SYSTEM)]);
+    assert_eq!(g.warnings.len(), 1);
+    assert!(g.warnings[0].1.starts_with("skipped commented file 2 line 3: IF X IN"), "{:?}", g.warnings);
+}
+
+#[test]
+fn commented_formats_and_recodes_are_independent() {
+    // The formats are read as code with or without commented recodes; a
+    // comment holding both formats and rules is read by neither.
+    let setup = "/*\nPROC FORMAT; VALUE xf 9='Refused' 1='One';\n*/\nDATA;\nINPUT X 1;\n/*\nFORMAT X xf.;\n*/\n/* IF X = 9 THEN X = .; */\n";
+    let on = read_commented(setup, "9\n1\n", Recodes::Tagged);
+    assert_eq!(on.nums("X"), [Err(2), Ok(1.0)]);
+    assert_eq!(on.value_labels("X"), [(".a".into(), "Refused".into()), ("1".into(), "One".into())]);
+    let setups: Vec<&[u8]> = vec![setup.as_bytes()];
+    let no_formats = got(FixedWidthSetup::parse_with(&setups, false, true).unwrap(), b"9\n1\n", Recodes::Tagged).unwrap();
+    assert_eq!(no_formats.nums("X"), [Err(2), Ok(1.0)]);
+    assert!(no_formats.sets.is_empty() || no_formats.value_labels("X") == [(".a".to_string(), "9".to_string())]);
+    let mixed = "DATA;\nINPUT X 1;\n/*\nFORMAT X xf.;\nIF X = 9 THEN X = .;\n*/\n";
+    let g = read_commented(&format!("PROC FORMAT; VALUE xf 9='Refused';\nRUN;\n{mixed}"), "9\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(9.0)]);
+    assert_eq!(g.set_of, [""]);
+    assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+}
+
+#[test]
+fn review_cases_for_commented_recodes() {
+    let data = "911\n";
+    // A live rule that is not a recode (it has a range) does not count as
+    // naming 91, so the commented .A recode of 91 stands.
+    let (x, _) = x_with("/* IF X = 91 THEN X = .A; */\nIF X = 91 OR X > 95 THEN X = .;", data);
+    assert_eq!(x, [Err(2)]);
+    // A starred rule inside a block of formats read as code stays a
+    // comment.
+    let setup = "PROC FORMAT; VALUE xf 91='Refused';\nRUN;\nDATA;\nINPUT X 1-2 Y 3;\n/*\n* IF X = 91 THEN X = .;\nFORMAT X xf.;\n*/\n";
+    let g = read_commented(setup, data, Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(91.0)]);
+    assert_eq!(g.value_labels("X"), [("91".into(), "Refused".into())]);
+    // In a second DATA step, ELSE INPUT counts as the step's INPUT.
+    let setup = "DATA one;\nINPUT T 1;\nRUN;\nDATA two;\nIF T < 1 THEN DELETE;\nELSE INPUT X 2-3;\n/* IF X = 91 THEN X = .; */\n";
+    let g = read_commented(setup, "191\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(missing::SYSTEM)]);
+    // A blank for a number has its own reason.
+    let (_, w) = x_with("/* IF X = 91 THEN X = ''; */", data);
+    assert_eq!(w, ["skipped commented line 3: IF X = 91 THEN X = ''; (it sets the number X to text)"]);
 }

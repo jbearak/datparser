@@ -15,8 +15,8 @@
 typedef struct Setup Setup;
 typedef struct Table Table;
 
-int datparser_setup(const char *const *setups, size_t nsetups, int commented_formats, Setup **out, char *err,
-                    size_t err_len);
+int datparser_setup(const char *const *setups, size_t nsetups, int commented_formats, int commented_recodes,
+                    Setup **out, char *err, size_t err_len);
 int datparser_read(Setup *setup, const char *data, const char *recodes, const int *cols, size_t ncols, Table **out,
                    char *err, size_t err_len);
 void datparser_free_setup(Setup *s);
@@ -90,16 +90,17 @@ static void free_table(SEXP p) {
 
 // The setup files, parsed, as an external pointer for fw_names and
 // fw_read.
-static SEXP fw_setup(SEXP setup, SEXP commented_formats) {
+static SEXP fw_setup(SEXP setup, SEXP commented_formats, SEXP commented_recodes) {
   const char **s = paths_arg(setup);
   int c = flag_arg(commented_formats, "commented_formats");
+  int r = flag_arg(commented_recodes, "include_commented_recodes");
   // The pointer and its finalizer exist before Rust makes the setup, so
   // no R allocation can fail while Rust's object has no owner.
   SEXP out = PROTECT(R_MakeExternalPtr(NULL, R_NilValue, R_NilValue));
   R_RegisterCFinalizerEx(out, free_setup, TRUE);
   char err[1024] = "";
   Setup *parsed = NULL;
-  if (datparser_setup(s, (size_t) XLENGTH(setup), c, &parsed, err, sizeof err)) Rf_error("%s", err);
+  if (datparser_setup(s, (size_t) XLENGTH(setup), c, r, &parsed, err, sizeof err)) Rf_error("%s", err);
   R_SetExternalPtrAddr(out, parsed);
   UNPROTECT(1);
   return out;
@@ -231,7 +232,7 @@ static SEXP fw_read(SEXP setup, SEXP data, SEXP recodes, SEXP cols, SEXP skip, S
 }
 
 static const R_CallMethodDef routines[] = {
-  {"fw_setup", (DL_FUNC) &fw_setup, 2},
+  {"fw_setup", (DL_FUNC) &fw_setup, 3},
   {"fw_names", (DL_FUNC) &fw_names, 1},
   {"fw_read", (DL_FUNC) &fw_read, 6},
   {NULL, NULL, 0}
