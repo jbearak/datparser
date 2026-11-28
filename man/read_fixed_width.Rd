@@ -72,7 +72,8 @@ as published; the value labels are still there, so this is \code{TRUE} by
 default. Only a comment that holds nothing but such a step or
 statement is read; one that mentions \verb{PROC FORMAT} in prose stays a
 comment. \code{FALSE} reads no such comment as code, so those files have
-no value labels. (\code{include_commented_recodes} decides on its own
+none of the setup's value labels (\code{recodes = "tagged"} still labels
+the letters it gives, by code). (\code{include_commented_recodes} decides on its own
 whether comments holding recodes are read.)}
 
 \item{include_commented_recodes}{Whether to also apply the

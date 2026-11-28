@@ -99,11 +99,16 @@
 #'
 #' Columns and `INPUT()` widths count bytes, not characters. In a UTF-8
 #' file, a column boundary inside a multi-byte character gives a string
-#' column a replacement character (`U+FFFD`), and a numeric column a
-#' missing value counted as not a number.
+#' column a replacement character (`U+FFFD`). A numeric field that is
+#' not a number is read as missing and counted in the warning before the
+#' setup's statements run, so an `IF` may still give the column a value.
 #'
 #' The setup and the data are each read as UTF-8 when the whole file is
-#' valid UTF-8, and as Windows-1252 otherwise.
+#' valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments
+#' in the setup compare and set the data's bytes, so non-ASCII text in
+#' them (`IF S = 'é' ...`) works only when the data file is UTF-8: in a
+#' Windows-1252 file such a condition never holds, and such a value
+#' comes out garbled.
 #'
 #' @seealso [read_fixed_width()], [datparser_missing], [datparser_conditions]
 #' @name datparser_setup
@@ -243,7 +248,8 @@ NULL
 #'   last columns' values);
 #' - numeric fields that are not numbers, read as `NA`, with how many
 #'   and the first record;
-#' - records shorter than the last column `INPUT` reads, which often
+#' - records shorter than the last column `INPUT` reads (or than
+#'   `LRECL`, if that is smaller), which often
 #'   means the data file is not the one the setup describes;
 #' - no record kept.
 #'
@@ -275,7 +281,9 @@ NULL
 #' - `recodes = "tagged"` stops when a variable recodes more distinct
 #'   codes to `.` than it has letters `.a` to `.z` free;
 #' - a `col_select` naming a column the setup does not define gives
-#'   tidyselect's error (class `vctrs_error_subscript_oob`);
+#'   tidyselect's error: of class `vctrs_error_subscript_oob` for a bare
+#'   name, and through `tidyselect::all_of()` an `rlang_error` whose
+#'   parent has that class;
 #' - a missing file gives an error that names it, and an argument of
 #'   the wrong type gives an error. `tidyselect::any_of()` in
 #'   `col_select` skips names the setup lacks instead of stopping.

@@ -32,7 +32,8 @@ in the warning);
 last columns' values);
 \item numeric fields that are not numbers, read as \code{NA}, with how many
 and the first record;
-\item records shorter than the last column \code{INPUT} reads, which often
+\item records shorter than the last column \code{INPUT} reads (or than
+\code{LRECL}, if that is smaller), which often
 means the data file is not the one the setup describes;
 \item no record kept.
 }
@@ -70,7 +71,9 @@ read. Also:
 \item \code{recodes = "tagged"} stops when a variable recodes more distinct
 codes to \code{.} than it has letters \code{.a} to \code{.z} free;
 \item a \code{col_select} naming a column the setup does not define gives
-tidyselect's error (class \code{vctrs_error_subscript_oob});
+tidyselect's error: of class \code{vctrs_error_subscript_oob} for a bare
+name, and through \code{tidyselect::all_of()} an \code{rlang_error} whose
+parent has that class;
 \item a missing file gives an error that names it, and an argument of
 the wrong type gives an error. \code{tidyselect::any_of()} in
 \code{col_select} skips names the setup lacks instead of stopping.

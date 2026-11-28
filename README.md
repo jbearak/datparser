@@ -186,8 +186,9 @@ Only statements of the form `IF (X = a OR X = b ...) THEN X = .;` (or
 `.A` to `.Z`) on one numeric variable count as recodes. Other `IF`
 statements, such as `IF X >= 97 THEN X = .;`, run under every mode.
 
-A factor cannot hold tagged NAs, so with `factors = TRUE` they become
-plain `NA`, with a warning of class `datparser_extended_missing` unless
+`factors = TRUE` turns into factors only the columns with a value label
+on a code that is not missing. A factor cannot hold tagged NAs, so in
+those columns they become plain `NA`, with a warning of class `datparser_extended_missing` unless
 `warn_extended_missing = FALSE`. To keep the reasons in a factor, read
 with `factors = FALSE` and use
 `haven::as_factor(haven::labelled(x, attr(x, "labels")))`.
@@ -398,8 +399,7 @@ of an NSFG respondent file. On an Apple M-series Mac with R 4.6.2:
 
 datparser and asciiSetupReader read the column positions from the setup
 and also apply its labels and recodes. readr was given the same
-positions and reads only the values, which is why it can be faster on
-the long file.
+positions and reads only the values.
 
 The reader holds in memory the whole data file, an index of its records
 (24 bytes each), the text of every kept record for each string column
@@ -414,10 +414,11 @@ use, from the same script:
 | `n_max = 0` | 147 MB | 89 MB |
 | 5 columns | 133 MB | 87 MB |
 
-Large files are read on several threads: by default up to three (on
-x86, half the processor count, up to three). The environment variable
-`DTA_THREADS`, named for dta-parser, where the reader began, sets the
-number, up to the processor count; `DTA_THREADS=1` uses one.
+Large files are read on several threads: by default at most three (on
+x86, half the processor count, up to three). Small reads use one. The
+environment variable `DTA_THREADS`, named for dta-parser, where the
+reader began, sets the most it may use, up to the processor count;
+`DTA_THREADS=1` uses one.
 
 ## Reading the NSFG
 
@@ -446,7 +447,8 @@ file.
 Respondent files have thousands of variables, so `col_select` is worth
 using. `n_max = 0` returns every column's name and labels with no rows,
 though it still scans the data. To check a read, compare `nrow()` with
-the count in CDC's codebook and look at `attr(df, "warnings")`.
+the count in CDC's codebook, check `anyDuplicated(resp$CASEID)` is 0,
+and look at `attr(resp, "warnings")`.
 `?datparser_nsfg` has more. CDC's files are not part of this
 repository, and nothing made from them may be committed to it.
 
@@ -458,7 +460,7 @@ repository, and nothing made from them may be committed to it.
   for 1976 and 1982 that you used the setup for the record type you
   want. The warning gives only a count and a column;
   `readLines(file, n = 5)` shows the first lines, or
-  `readChar(file, n)` the first `n` bytes of a file without line
+  `readBin(file, "raw", n)` the first `n` bytes of a file without line
   breaks.
 - **A warning says values are not numbers.** The columns in `INPUT` are
   off, or the field holds text. The warning names the variable and the
@@ -522,8 +524,9 @@ roughly correspond:
 
 One difference: for a code the setup both labels and recodes to `.`,
 such as `99 = 'Unknown'`, asciiSetupReader 3.0.0 returned the label
-text `"Unknown"`, where datparser gives `NA`. `recodes = "tagged"` keeps
-the label on a tagged NA, and `recodes = "none"` keeps the code.
+text `"Unknown"`, where datparser gives `NA`. To keep the label in a
+factor, read with `recodes = "none", factors = TRUE`; to keep it on a
+tagged NA, read with `recodes = "tagged"` and `factors = FALSE`.
 
 ## Tests and the oracle
 

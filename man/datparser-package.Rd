@@ -56,8 +56,8 @@ cycle.
 file may not be the one the setup describes, or its lines may have
 lost trailing blanks. The warning gives the count and the column;
 \code{readLines(file, n = 5)} shows the first lines (for \code{RECFM=F} files,
-which have no line breaks, \code{readChar(file, n)} shows the first \code{n}
-bytes).
+which have no line breaks, \code{readBin(file, "raw", n)} gives the
+first \code{n} bytes).
 \item \emph{A warning says values are not numbers.} It names the variable and
 the first record with such a value. Check that the setup and data
 file are a pair, then look at that record's columns.
@@ -106,11 +106,11 @@ returned: every kept record is still scanned. On the files above, a
 full read peaked at 288 MB and 255 MB above R's own use, \code{n_max = 0}
 at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 
-Large files are read on several threads: by default up to three (on
-x86, half the processor count, up to three). The environment variable
-\code{DTA_THREADS}, named for the dta-parser project the reader comes from,
-sets the number, up to the processor count: \code{Sys.setenv(DTA_THREADS = 1)}
-uses one.
+Large files are read on several threads: by default at most three (on
+x86, half the processor count, up to three). Small reads use one. The
+environment variable \code{DTA_THREADS}, named for the dta-parser project
+the reader comes from, sets the most it may use, up to the processor
+count: \code{Sys.setenv(DTA_THREADS = 1)} uses one.
 }
 
 \section{How it is tested}{
@@ -144,7 +144,9 @@ roughly correspond:
 label text, as factor levels. For a code that the setup both labels
 and recodes to \code{.}, such as \code{99 = 'Unknown'}, asciiSetupReader 3.0.0
 returned the label text \code{"Unknown"}, where datparser gives \code{NA}.
-Use \code{recodes = "tagged"} or \code{"none"} to keep it.
+To keep the label in a factor, use \code{recodes = "none"} with
+\code{factors = TRUE} (the code stays a level); to keep it as a tagged NA,
+use \code{recodes = "tagged"} with \code{factors = FALSE}.
 \item \code{select_columns}: \code{col_select}, which takes the setup's names.
 \item \code{missing_values = "active"}: the default. \code{"all"}: also set
 \code{include_commented_recodes = TRUE}. \code{"none"}: \code{recodes = "none"}

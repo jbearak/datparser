@@ -115,11 +115,16 @@ the part that is there.
 
 Columns and \code{INPUT()} widths count bytes, not characters. In a UTF-8
 file, a column boundary inside a multi-byte character gives a string
-column a replacement character (\code{U+FFFD}), and a numeric column a
-missing value counted as not a number.
+column a replacement character (\code{U+FFFD}). A numeric field that is
+not a number is read as missing and counted in the warning before the
+setup's statements run, so an \code{IF} may still give the column a value.
 
 The setup and the data are each read as UTF-8 when the whole file is
-valid UTF-8, and as Windows-1252 otherwise.
+valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments
+in the setup compare and set the data's bytes, so non-ASCII text in
+them (\verb{IF S = 'é' ...}) works only when the data file is UTF-8: in a
+Windows-1252 file such a condition never holds, and such a value
+comes out garbled.
 }
 
 \seealso{

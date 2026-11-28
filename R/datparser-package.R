@@ -41,8 +41,8 @@
 #'   file may not be the one the setup describes, or its lines may have
 #'   lost trailing blanks. The warning gives the count and the column;
 #'   `readLines(file, n = 5)` shows the first lines (for `RECFM=F` files,
-#'   which have no line breaks, `readChar(file, n)` shows the first `n`
-#'   bytes).
+#'   which have no line breaks, `readBin(file, "raw", n)` gives the
+#'   first `n` bytes).
 #' - *A warning says values are not numbers.* It names the variable and
 #'   the first record with such a value. Check that the setup and data
 #'   file are a pair, then look at that record's columns.
@@ -88,11 +88,11 @@
 #' full read peaked at 288 MB and 255 MB above R's own use, `n_max = 0`
 #' at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 #'
-#' Large files are read on several threads: by default up to three (on
-#' x86, half the processor count, up to three). The environment variable
-#' `DTA_THREADS`, named for the dta-parser project the reader comes from,
-#' sets the number, up to the processor count: `Sys.setenv(DTA_THREADS = 1)`
-#' uses one.
+#' Large files are read on several threads: by default at most three (on
+#' x86, half the processor count, up to three). Small reads use one. The
+#' environment variable `DTA_THREADS`, named for the dta-parser project
+#' the reader comes from, sets the most it may use, up to the processor
+#' count: `Sys.setenv(DTA_THREADS = 1)` uses one.
 #'
 #' @section How it is tested:
 #' Expected values come from other open-source readers: asciiSetupReader
@@ -121,7 +121,9 @@
 #'   label text, as factor levels. For a code that the setup both labels
 #'   and recodes to `.`, such as `99 = 'Unknown'`, asciiSetupReader 3.0.0
 #'   returned the label text `"Unknown"`, where datparser gives `NA`.
-#'   Use `recodes = "tagged"` or `"none"` to keep it.
+#'   To keep the label in a factor, use `recodes = "none"` with
+#'   `factors = TRUE` (the code stays a level); to keep it as a tagged NA,
+#'   use `recodes = "tagged"` with `factors = FALSE`.
 #' - `select_columns`: `col_select`, which takes the setup's names.
 #' - `missing_values = "active"`: the default. `"all"`: also set
 #'   `include_commented_recodes = TRUE`. `"none"`: `recodes = "none"`

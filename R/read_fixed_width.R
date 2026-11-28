@@ -55,7 +55,8 @@
 #'   default. Only a comment that holds nothing but such a step or
 #'   statement is read; one that mentions `PROC FORMAT` in prose stays a
 #'   comment. `FALSE` reads no such comment as code, so those files have
-#'   no value labels. (`include_commented_recodes` decides on its own
+#'   none of the setup's value labels (`recodes = "tagged"` still labels
+#'   the letters it gives, by code). (`include_commented_recodes` decides on its own
 #'   whether comments holding recodes are read.)
 #' @param include_commented_recodes Whether to also apply the
 #'   missing-value recodes that the setup has commented out, such as
