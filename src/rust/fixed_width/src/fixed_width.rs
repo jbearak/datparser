@@ -836,7 +836,7 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
                     warn(
                         warnings,
                         WarningKind::ValueLabelQuotes,
-                        format!("{loc}: VALUE {name}: the label of {} has stray quotes; read from its first quote to the last on its line: {text}", shown.join("")),
+                        format!("{loc}: VALUE {name}: the label of {} has stray quotes; read to the line's last quote: {text}", shown.join("")),
                     );
                     i = last + 1;
                     text

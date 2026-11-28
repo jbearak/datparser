@@ -180,9 +180,11 @@ warn_lost <- function(cols) {
 }
 
 # One warning with the first few messages, each cut short, so it fits in
-# R's warning.length.
+# R's warning.length. A value label read past its stray quotes comes
+# first: it is text the reader rewrote, not a statement it skipped.
 warn_fixed_width <- function(messages) {
-  shown <- utils::head(messages, 8)
+  rewrote <- grepl(": the label of .+ has stray quotes; ", messages)
+  shown <- utils::head(c(messages[rewrote], messages[!rewrote]), 8)
   long <- nchar(shown) > 100
   shown[long] <- paste0(substr(shown[long], 1, 97), "...")
   lines <- stats::setNames(shown, rep("*", length(shown)))

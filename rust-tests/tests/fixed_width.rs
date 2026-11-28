@@ -735,7 +735,7 @@ FORMAT M mf.;\r
         g.warnings,
         [(
             WarningKind::ValueLabelQuotes,
-            "line 3: VALUE mf: the label of 2 has stray quotes; read from its first quote to the last on its line: \"DAY AFTER\" PILL, OR THE LIKE"
+            "line 3: VALUE mf: the label of 2 has stray quotes; read to the line's last quote: \"DAY AFTER\" PILL, OR THE LIKE"
                 .to_string()
         )]
     );

@@ -268,6 +268,15 @@ test_that("a value label with stray quotes is read whole, with a warning", {
   expect_identical(attr(df$M, "labels"), c(PILL = 1, "\"DAY AFTER\" PILL" = 2, OTHER = 3))
   expect_identical(
     attr(df, "warnings"),
-    "line 3: VALUE mf: the label of 2 has stray quotes; read from its first quote to the last on its line: \"DAY AFTER\" PILL"
+    "line 3: VALUE mf: the label of 2 has stray quotes; read to the line's last quote: \"DAY AFTER\" PILL"
   )
+  # Shown first among many skipped statements; the attribute keeps the
+  # setup's order.
+  write_crlf(c(paste0("X", 1:9, " = 1;"), setup), file.path(dir, "x.sas"))
+  w <- tryCatch(read_fixed_width(file.path(dir, "x.dat"), file.path(dir, "x.sas"), factors = FALSE),
+                datparser_fixed_width_warning = function(w) w)
+  expect_match(conditionMessage(w), "The setup file was read with warnings:\n\\S+ line 12: VALUE mf: the label of 2 has stray quotes")
+  expect_match(conditionMessage(w), "2 more; see")
+  df <- suppressWarnings(read_fixed_width(file.path(dir, "x.dat"), file.path(dir, "x.sas"), factors = FALSE))
+  expect_match(attr(df, "warnings")[10], "^line 12: VALUE mf")
 })
