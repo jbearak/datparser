@@ -50,28 +50,10 @@
 #'   `commented_formats`, because these change values. (asciiSetupReader
 #'   applies such rules by default; its `missing_values = "active"` leaves
 #'   them out, as this default does.) `recodes` still says what a recode
-#'   becomes, so with `recodes = "none"` this has no effect.
-#'
-#'   A comment supplies recodes when it is a block comment (`/* ... */`)
-#'   between statements or a comment statement (`* ... ;`), in the DATA
-#'   step after its `INPUT`, and every statement in it sets a variable to
-#'   missing (`IF ... THEN X = .;`). A comment that also holds anything
-#'   else (prose, a starred line, `DO`, `ELSE`, other SAS) stays a
-#'   comment, with a warning if it held such a rule, so an example or a
-#'   rule inside a commented-out `DO` block is not run. A rule is read
-#'   when it has the form the reader runs as a recode:
-#'   `IF X = a OR X = b ... THEN X = .` (or `.A` to `.Z`), on one numeric
-#'   variable. Other rules (`IN` lists, ranges such as `X >= 97`, `AND`, a
-#'   test of another variable, a string set to blank) are skipped with a
-#'   warning. Read rules take their place in the setup's order, so under
-#'   `recodes = "tagged"` their codes take letters among the live ones,
-#'   which can change the letters of live codes. A code that a live recode
-#'   of the same variable names keeps the live recode. A commented rule
-#'   never makes a read fail: one that would break the order of the
-#'   setup's statements, or need more letters than `.a` to `.z` under
-#'   `"tagged"`, is skipped with a warning. With `recodes = "setup"`, a
-#'   code recoded to `.` loses its value label; `"tagged"` keeps it, on
-#'   the code's letter.
+#'   becomes, so with `recodes = "none"` this has no effect. Only a
+#'   comment after the data step's `INPUT` that holds nothing but recodes
+#'   is read, and a commented rule never makes a read fail; see
+#'   [datparser_missing] for the rules.
 #' @return A tibble. Numeric columns take the smallest type that holds
 #'   their values: integers when every value is a whole number within
 #'   -2,147,483,647 to 2,147,483,620, doubles otherwise, and doubles when
@@ -98,7 +80,7 @@
 #'   `VALUE`) are skipped with one warning of class
 #'   `datparser_fixed_width_warning` (and `datakit_fixed_width_warning`,
 #'   its class before datparser); the tibble's `warnings` attribute
-#'   lists them all. A `LENGTH` statement for numbers, which sets only
+#'   lists them all ([datparser_conditions]). A `LENGTH` statement for numbers, which sets only
 #'   how SAS stores them, is skipped without one. A variable label with
 #'   stray quotes inside it, such as
 #'   `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"` in CDC's
@@ -108,6 +90,13 @@
 #'   inner quote doubled, the closing one not), is read from its first
 #'   quote to the last on its line, with a warning, when the rest of
 #'   that line has no `=`; the next value keeps its own label.
+#' @seealso
+#' [datparser_setup] for the SAS statements the reader runs, skips and
+#' stops at; [datparser_missing] for `recodes`, tagged NAs and commented
+#' recodes; [datparser_conditions] for warnings and errors;
+#' [datparser_nsfg] for reading CDC's NSFG files. [haven::na_tag()]
+#' reads a tagged NA's letter, and [haven::labelled()] gives a column
+#' haven's class.
 #' @examples
 #' dir <- tempfile()
 #' dir.create(dir)
@@ -119,9 +108,23 @@
 #'   "FORMAT KIDS kidsf.;"
 #' ), file.path(dir, "survey.sas"))
 #' writeLines(c("001 2", "00298", "00399", "004 0"), file.path(dir, "survey.dat"))
-#' df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
-#'                        recodes = "tagged")
+#' df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"))
+#' df
+#' attr(df$KIDS, "label")
 #' attr(df$KIDS, "labels")
+#'
+#' # Keep why each value is missing: 98 and 99 become tagged NAs .a and .b.
+#' tagged <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+#'                            recodes = "tagged")
+#' attr(tagged$KIDS, "labels")
+#'
+#' # Value labels as factor levels.
+#' read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+#'                  factors = TRUE)$KIDS
+#'
+#' # Only some columns.
+#' read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+#'                  col_select = KIDS)
 #' @export
 read_fixed_width <- function(file, setup, recodes = c("setup", "tagged", "none"), col_select = NULL,
                              skip = 0, n_max = Inf, factors = FALSE,

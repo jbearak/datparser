@@ -68,28 +68,10 @@ missing-value recodes that the setup has commented out, such as
 \code{commented_formats}, because these change values. (asciiSetupReader
 applies such rules by default; its \code{missing_values = "active"} leaves
 them out, as this default does.) \code{recodes} still says what a recode
-becomes, so with \code{recodes = "none"} this has no effect.
-
-A comment supplies recodes when it is a block comment (\verb{/* ... */})
-between statements or a comment statement (\verb{* ... ;}), in the DATA
-step after its \code{INPUT}, and every statement in it sets a variable to
-missing (\verb{IF ... THEN X = .;}). A comment that also holds anything
-else (prose, a starred line, \code{DO}, \code{ELSE}, other SAS) stays a
-comment, with a warning if it held such a rule, so an example or a
-rule inside a commented-out \code{DO} block is not run. A rule is read
-when it has the form the reader runs as a recode:
-\verb{IF X = a OR X = b ... THEN X = .} (or \code{.A} to \code{.Z}), on one numeric
-variable. Other rules (\code{IN} lists, ranges such as \code{X >= 97}, \code{AND}, a
-test of another variable, a string set to blank) are skipped with a
-warning. Read rules take their place in the setup's order, so under
-\code{recodes = "tagged"} their codes take letters among the live ones,
-which can change the letters of live codes. A code that a live recode
-of the same variable names keeps the live recode. A commented rule
-never makes a read fail: one that would break the order of the
-setup's statements, or need more letters than \code{.a} to \code{.z} under
-\code{"tagged"}, is skipped with a warning. With \code{recodes = "setup"}, a
-code recoded to \code{.} loses its value label; \code{"tagged"} keeps it, on
-the code's letter.}
+becomes, so with \code{recodes = "none"} this has no effect. Only a
+comment after the data step's \code{INPUT} that holds nothing but recodes
+is read, and a commented rule never makes a read fail; see
+\link{datparser_missing} for the rules.}
 }
 \value{
 A tibble. Numeric columns take the smallest type that holds
@@ -118,7 +100,7 @@ Statements the reader does not run (other data-step code, ranges in
 \code{VALUE}) are skipped with one warning of class
 \code{datparser_fixed_width_warning} (and \code{datakit_fixed_width_warning},
 its class before datparser); the tibble's \code{warnings} attribute
-lists them all. A \code{LENGTH} statement for numbers, which sets only
+lists them all (\link{datparser_conditions}). A \code{LENGTH} statement for numbers, which sets only
 how SAS stores them, is skipped without one. A variable label with
 stray quotes inside it, such as
 \verb{X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"} in CDC's
@@ -149,7 +131,29 @@ writeLines(c(
   "FORMAT KIDS kidsf.;"
 ), file.path(dir, "survey.sas"))
 writeLines(c("001 2", "00298", "00399", "004 0"), file.path(dir, "survey.dat"))
-df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
-                       recodes = "tagged")
+df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"))
+df
+attr(df$KIDS, "label")
 attr(df$KIDS, "labels")
+
+# Keep why each value is missing: 98 and 99 become tagged NAs .a and .b.
+tagged <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+                           recodes = "tagged")
+attr(tagged$KIDS, "labels")
+
+# Value labels as factor levels.
+read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+                 factors = TRUE)$KIDS
+
+# Only some columns.
+read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+                 col_select = KIDS)
+}
+\seealso{
+\link{datparser_setup} for the SAS statements the reader runs, skips and
+stops at; \link{datparser_missing} for \code{recodes}, tagged NAs and commented
+recodes; \link{datparser_conditions} for warnings and errors;
+\link{datparser_nsfg} for reading CDC's NSFG files. \code{\link[haven:na_tag]{haven::na_tag()}}
+reads a tagged NA's letter, and \code{\link[haven:labelled]{haven::labelled()}} gives a column
+haven's class.
 }
