@@ -75,7 +75,11 @@
 #'   stray quotes inside it, such as
 #'   `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"` in CDC's
 #'   2011-2013 to 2015-2017 setups, is read from its first quote to its
-#'   last, without a warning.
+#'   last, without a warning. A value label with stray quotes, such as
+#'   `2 = ""DAY AFTER" PILL"`, as in one of CDC's 2002 setups (the opening
+#'   inner quote doubled, the closing one not), is read from its first
+#'   quote to the last on its line, with a warning, when the rest of
+#'   that line has no `=`; the next value keeps its own label.
 #' @examples
 #' dir <- tempfile()
 #' dir.create(dir)
@@ -176,9 +180,11 @@ warn_lost <- function(cols) {
 }
 
 # One warning with the first few messages, each cut short, so it fits in
-# R's warning.length.
+# R's warning.length. A value label read past its stray quotes comes
+# first: it is text the reader rewrote, not a statement it skipped.
 warn_fixed_width <- function(messages) {
-  shown <- utils::head(messages, 8)
+  rewrote <- grepl(": the label of .+ has stray quotes; ", messages)
+  shown <- utils::head(c(messages[rewrote], messages[!rewrote]), 8)
   long <- nchar(shown) > 100
   shown[long] <- paste0(substr(shown[long], 1, 97), "...")
   lines <- stats::setNames(shown, rep("*", length(shown)))

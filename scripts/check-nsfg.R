@@ -241,6 +241,9 @@ known <- list(
   ),
   "1995FemRespSetup" = c(
     "^(STRTL069|ENDLO069|MTHUS662): label differs" = "three LABEL entries have no = (STRTL069 'AG8 ...'); asciiSetupReader skips them"
+  ),
+  "2002FemResp" = c(
+    "^(FIRSMETH0[1-4]|MTHFRSTS0[1-4]|MTHFSTSX0[1-5]): value labels differ" = "VALUE TE_151F's label of 20 opens with a doubled quote and closes its inner quote once (20 = \"\"...\" ...\"); asciiSetupReader ends it at the \"\" and loses 21's label, we read the line to its last quote (checked below)"
   )
 )
 results <- lapply(files, function(f) do.call(compare, f))
@@ -257,3 +260,21 @@ want <- suppressWarnings(as.numeric(substr(fixed, 1, 4)))
 stopifnot(identical(is.na(want), is.na(r73$H_FINC_NLAMOUNT)),
           all(want[!is.na(want)] == r73$H_FINC_NLAMOUNT[!is.na(want)]))
 cat("1973 data-step statements: as the setup says\n")
+
+# 2002 respondents: the columns that use VALUE TE_151F hold, for each
+# code, the text between the first and last quote of its line in the
+# setup; that gives code 20 its quoted phrase and keeps code 21's label.
+r02 <- results[[which(vapply(files, `[[`, "", 1) == "2002FemResp")]]$ours
+vl <- readLines(file.path(setup_dir, "2002FemRespValueLabel.sas"), warn = FALSE)
+at <- grep("^\\s*VALUE\\s+TE_151F\\s*$", vl)
+stopifnot(length(at) == 1)
+end <- at + grep(";", vl[-seq_len(at)])[1]
+entries <- grep("^\\s*-?[0-9]+\\s*=", vl[(at + 1):end], value = TRUE)
+want <- stats::setNames(as.numeric(sub("^\\s*(-?[0-9]+).*", "\\1", entries)), sub('^[^"]*"(.*)".*$', "\\1", entries))
+stopifnot(any(grepl('^"', names(want))))
+for (v in c(paste0("FIRSMETH0", 1:4), paste0("MTHFRSTS0", 1:4), paste0("MTHFSTSX0", 1:5))) {
+  got <- attr(r02[[v]], "labels")
+  got <- stats::setNames(as.numeric(got), names(got))
+  stopifnot(identical(got[order(got)], want[order(want)]))
+}
+cat("2002 VALUE TE_151F: each label as its line in the setup says\n")

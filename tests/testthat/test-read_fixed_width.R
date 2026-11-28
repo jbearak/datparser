@@ -246,3 +246,37 @@ test_that("a label with stray quotes is read whole, without a warning", {
   expect_identical(attr(df$C, "label"), "no equals")
   expect_null(attr(df, "warnings"))
 })
+
+test_that("a value label with stray quotes is read whole, with a warning", {
+  setup <- c(
+    "PROC FORMAT; VALUE mf",
+    "  1 = \"PILL\"",
+    "  2 = \"\"DAY AFTER\" PILL\"",
+    "  3 = \"OTHER\" ;",
+    "DATA; INPUT M 1;",
+    "FORMAT M mf.;"
+  )
+  dir <- tempfile()
+  dir.create(dir)
+  write_crlf(setup, file.path(dir, "x.sas"))
+  write_crlf(c("2", "3"), file.path(dir, "x.dat"))
+  expect_warning(
+    df <- read_fixed_width(file.path(dir, "x.dat"), file.path(dir, "x.sas"), factors = FALSE),
+    "VALUE mf: the label of 2 has stray quotes",
+    class = "datparser_fixed_width_warning"
+  )
+  expect_identical(attr(df$M, "labels"), c(PILL = 1, "\"DAY AFTER\" PILL" = 2, OTHER = 3))
+  expect_identical(
+    attr(df, "warnings"),
+    "line 3: VALUE mf: the label of 2 has stray quotes; read to the line's last quote: \"DAY AFTER\" PILL"
+  )
+  # Shown first among many skipped statements; the attribute keeps the
+  # setup's order.
+  write_crlf(c(paste0("X", 1:9, " = 1;"), setup), file.path(dir, "x.sas"))
+  w <- tryCatch(read_fixed_width(file.path(dir, "x.dat"), file.path(dir, "x.sas"), factors = FALSE),
+                datparser_fixed_width_warning = function(w) w)
+  expect_match(conditionMessage(w), "The setup file was read with warnings:\n\\S+ line 12: VALUE mf: the label of 2 has stray quotes")
+  expect_match(conditionMessage(w), "2 more; see")
+  df <- suppressWarnings(read_fixed_width(file.path(dir, "x.dat"), file.path(dir, "x.sas"), factors = FALSE))
+  expect_match(attr(df, "warnings")[10], "^line 12: VALUE mf")
+})

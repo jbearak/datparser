@@ -93,7 +93,11 @@ how SAS stores them, is skipped without one. A variable label with
 stray quotes inside it, such as
 \verb{X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"} in CDC's
 2011-2013 to 2015-2017 setups, is read from its first quote to its
-last, without a warning.
+last, without a warning. A value label with stray quotes, such as
+\verb{2 = ""DAY AFTER" PILL"}, as in one of CDC's 2002 setups (the opening
+inner quote doubled, the closing one not), is read from its first
+quote to the last on its line, with a warning, when the rest of
+that line has no \code{=}; the next value keeps its own label.
 }
 \description{
 Reads fixed-width ASCII data, such as the National Survey of Family

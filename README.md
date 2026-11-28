@@ -175,7 +175,10 @@ SAS stores them, is skipped without a warning. A variable label with
 stray quotes inside it, such as
 `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"` in CDC's 2011-2013
 to 2015-2017 setups, is read from its first quote to its last, without
-a warning.
+a warning. A value label with stray quotes, such as `2 = ""DAY AFTER" PILL"`
+as in one of CDC's 2002 setups, is read from its first quote to the
+last on its line, with a warning, when the rest of that line has no
+`=`; the next value keeps its own label.
 
 Large files are read on up to three threads (on x86, half the
 processor count, up to three). Set the environment variable
