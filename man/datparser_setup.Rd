@@ -12,21 +12,21 @@ lists what it reads, what it skips (with a warning, unless the table
 says otherwise) and what makes it stop with an error.
 }
 \section{Statements it reads}{
-\tabular{ll}{
-   Statement \tab What the reader does with it \cr
-   \code{DATA} \tab Starts the data step. \code{INPUT}, \code{IF} and assignments count only inside one. \cr
-   \verb{INPUT name [$] start[-end] ...} \tab Defines each variable and its columns (from 1). \code{$} makes a string. Columns may overlap. A trailing \code{@} is allowed. \cr
-   \verb{INFILE ... LRECL=n RECFM=F} \tab \code{RECFM=F} or \code{FB} with \code{LRECL=n}: the file is records of \code{n} bytes with no line breaks. Without \code{RECFM=F}, records are lines (LF or CRLF) and \code{LRECL=n} cuts each line at \code{n} bytes. The file name and other options are ignored; the data come from \code{file}. \cr
-   \verb{IF cond THEN DELETE;} \tab Drops the records \code{cond} holds for, before \code{skip} and \code{n_max} count. May be followed by \verb{ELSE INPUT ...;}, which defines more variables, as in \verb{INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;}. \cr
-   \verb{IF cond THEN X = value;} \tab Sets \code{X} to a number, a quoted string, \code{.} or \code{.A} to \code{.Z} where \code{cond} holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which \code{recodes} controls (\link{datparser_missing}); every other one always runs. \cr
-   \code{X = INPUT(S, w.);} \tab Makes a numeric variable \code{X} from the first \code{w} characters of the string variable \code{S}. \cr
-   \verb{LABEL X = 'text' ...;} \tab Sets variable labels. The \code{=} may be left out. \cr
-   \verb{PROC FORMAT; VALUE name code = 'text' ...;} \tab Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for \code{.A} to \code{.Z}. Options in parentheses after the name, such as \code{(MULTILABEL)}, are ignored. \cr
-   \verb{FORMAT X Y name. ...;} \tab Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. SAS formats such as \code{8.2} and formats no \code{VALUE} defines add no labels. \cr
-   \code{RUN}, \code{QUIT}, \code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME} \tab Ignored, without a warning. \cr
-   \verb{LENGTH X 8;} \tab Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning. \cr
-}
 
+\describe{
+\item{\code{DATA}}{Starts the data step. \code{INPUT}, \code{IF} and assignments count only inside one. The step lasts until the next \code{PROC} or \code{DATA}; \code{RUN} does not end it.}
+\item{\verb{INPUT name [$] start[-end] ...}}{Defines each variable and its columns, counted in bytes from 1. \code{$} makes a string. Columns may overlap. A trailing \code{@} is allowed. A name read twice keeps its first position and the last columns given, with a warning.}
+\item{\verb{INFILE ... LRECL=n RECFM=F}}{\code{RECFM=F} or \code{RECFM=FB} with \code{LRECL=n}: the file is records of \code{n} bytes with no line breaks. With any other \code{RECFM}, or none, records are lines (LF or CRLF) and \code{LRECL=n} cuts each line at \code{n} bytes. The file name and other options are ignored; the data come from \code{file}.}
+\item{\verb{IF cond THEN DELETE;}}{Drops the records \code{cond} holds for, before \code{skip} and \code{n_max} count. May be followed by \verb{ELSE INPUT ...;}, which defines more variables, as in \verb{INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;}.}
+\item{\verb{IF cond THEN X = value;}}{Sets \code{X} to a number, a quoted string, \code{.} or \code{.A} to \code{.Z} where \code{cond} holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which \code{recodes} controls (\link{datparser_missing}); every other one runs under every \code{recodes} mode, if the order rules below allow it.}
+\item{\code{X = INPUT(S, w.);}}{Makes a numeric variable \code{X} from the first \code{w} bytes of the string variable \code{S}.}
+\item{\verb{LABEL X = 'text' ...;}}{Sets variable labels. The \code{=} may be left out.}
+\item{\verb{PROC FORMAT; VALUE name code = 'text' ...;}}{Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for \code{.A} to \code{.Z}. Options in parentheses after the name, such as \code{(MULTILABEL)}, are ignored.}
+\item{\verb{FORMAT X Y name. ...;}}{Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. SAS formats such as \code{8.2} and formats no \code{VALUE} defines add no labels.}
+\item{\code{RUN}, \code{QUIT}}{End a \code{PROC} step, without a warning. They do not end the data step.}
+\item{\code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME}}{Ignored, without a warning.}
+\item{\verb{LENGTH X 8;}}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning.}
+}
 
 A condition compares an \code{INPUT} variable with a number, a quoted
 string or a missing value, using \code{=}, \verb{^=}, \verb{~=}, \code{<}, \code{<=}, \code{>},
@@ -49,25 +49,33 @@ A setup may be split across files: give \code{setup} their paths in order.
 \itemize{
 \item Other procedures (\verb{PROC SORT}, \verb{PROC MEANS}, ...) and their
 statements.
-\item In \code{VALUE}: ranges (\code{1-5}), \code{OTHER}, \code{LOW}, \code{HIGH}, keys that are
-not whole numbers, and character formats (\code{VALUE $name}).
-\item \code{IF} statements of other forms, such as \code{IN} lists, \code{DO} blocks, or
-an action other than \code{DELETE} or setting one variable to a
-constant.
+\item In \code{VALUE}: ranges (\code{1-5}), \code{OTHER}, \code{LOW}, \code{HIGH} and keys that
+are not whole numbers, each with its own warning, and character
+formats (\code{VALUE $name}). A \code{FORMAT} that names a character format
+adds no labels, without a warning.
+\item \code{IF} statements of other forms, such as \code{IN} lists or an action
+other than \code{DELETE} or setting one variable to a constant.
+\item \verb{IF cond THEN DO;} and \code{END;}. \strong{The statements between them are not
+skipped}: the reader reads each on its own, so an \code{IF} inside the
+block runs on every record, without the block's condition. For
+\verb{IF A = 1 THEN DO; IF B = 9 THEN B = .; END;}, every \code{B} of 9
+becomes missing, whatever \code{A} is. Check the warnings for \code{DO} and,
+if this matters, read with \code{recodes = "none"} or rewrite the setup
+as one \verb{IF A = 1 AND B = 9 THEN B = .;}.
 \item Assignments other than \code{X = INPUT(S, w.)}, such as \code{X = Y * 2}.
 \item \code{LABEL}, \code{FORMAT} or \code{IF} naming a variable that no \code{INPUT} defines.
 \item Any other statement in the data step, such as \code{DROP}, \code{KEEP},
 \code{ARRAY} or \code{OUTPUT}.
 }
 
-Each skipped statement is one line of the warning described in
-\link{datparser_conditions}.
+Each of these adds a message to the warning described in
+\link{datparser_conditions}; an \code{IF} that names an unknown variable adds
+two.
 }
 
 \section{What stops it}{
 
-The reader stops with an error, naming the setup file and line, when
-the setup:
+The reader stops with an error when the setup:
 \itemize{
 \item has no \code{INPUT} statement;
 \item uses an \code{INPUT} form other than column input, such as pointer
@@ -75,14 +83,23 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 \item reads the same name as a string and as a number;
 \item has a quoted string that is not closed, or a \code{LABEL} or \code{VALUE}
 whose text is not a quoted string;
-\item has \code{RECFM=F} without \code{LRECL}, or a data file whose size is not a
-whole number of such records;
+\item has \code{RECFM=F} or \code{FB} without a positive whole \code{LRECL}, or a data
+file whose size is not a whole number of such records;
 \item sets a number to text, or a string to a number;
 \item uses \code{INPUT()} on a numeric variable, or to make a variable \code{INPUT}
 already defines;
-\item runs statements in an order whose result the reader cannot give
-(a condition that reads a variable an earlier statement assigned).
+\item runs statements in an order whose result the reader cannot give.
+The reader runs each variable's statements in setup order, so: a
+condition may not read a variable that an earlier statement
+assigned (its own target aside) or that \code{INPUT()} made; a variable
+that \code{INPUT()} reads may not be assigned after it; and an
+\verb{IF ... THEN DELETE} condition may not read any assigned or made
+variable.
 }
+
+Most of these errors name the setup line, and the file when there are
+several. A setup with no \code{INPUT}, a \code{DELETE} order error and a data
+file of partial \code{RECFM=F} records do not.
 }
 
 \section{Values and text}{
@@ -91,7 +108,12 @@ A field's leading and trailing blanks are dropped. A numeric field
 that is blank or \code{.} is missing. A numeric field may have a sign, a
 decimal point and an exponent; any other text is read as missing,
 with a warning that counts such fields. Columns past the end of a
-short record are blank.
+short record are blank; a field cut short by the record's end keeps
+the part that is there.
+
+Columns and \code{INPUT()} widths count bytes, not characters. In a UTF-8
+file, a column boundary inside a multi-byte character gives a
+replacement character (\code{U+FFFD}).
 
 The setup and the data are each read as UTF-8 when the whole file is
 valid UTF-8, and as Windows-1252 otherwise.

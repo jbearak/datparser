@@ -6,18 +6,18 @@
 #' missing. datparser reads the two together with one function,
 #' [read_fixed_width()], and returns a tibble with labels attached. It
 #' was written for CDC's National Survey of Family Growth (NSFG) and is
-#' checked against every female respondent and pregnancy file from 1973 to
-#' 2017-2019.
+#' checked against every female respondent and pregnancy file from 1973
+#' to 2017-2019.
 #'
-#' @section A first read:
+#' @section Start here:
+#' `example(read_fixed_width)` writes a small setup and data file, reads
+#' them and prints the result. With your own files:
 #' ```
-#' df <- read_fixed_width("2017_2019_FemRespData.dat", "2017_2019_FemRespSetup.sas")
-#' attr(df[[2]], "label")    # a variable label
-#' attr(df[[2]], "labels")   # its value labels, if it has any
+#' df <- read_fixed_width("survey.dat", "survey.sas")
+#' attr(df$KIDS, "label")    # a variable label
+#' attr(df$KIDS, "labels")   # value labels: codes named by their text
+#' attr(df, "warnings")      # what the reader skipped, or NULL
 #' ```
-#'
-#' The example in [read_fixed_width()] writes a small setup and data file
-#' and reads them, so you can run it without downloading anything.
 #'
 #' @section Help topics:
 #' - [read_fixed_width()]: the function, its arguments and what it
@@ -25,7 +25,7 @@
 #' - [datparser_setup]: which SAS statements the reader runs, which it
 #'   skips, and which stop it.
 #' - [datparser_missing]: missing values, the three `recodes` modes,
-#'   tagged NAs, and recodes or formats that a setup has commented out.
+#'   tagged NAs, and recodes that a setup has commented out.
 #' - [datparser_conditions]: the warnings and errors, and how to inspect,
 #'   catch or silence them.
 #' - [datparser_nsfg]: reading the NSFG from CDC's files, cycle by
@@ -33,18 +33,75 @@
 #'
 #' `news(package = "datparser")` lists the changes in each version.
 #'
+#' @section Troubleshooting:
+#' - *A warning says records are shorter than a column, or many values
+#'   are not numbers.* The data file is probably not the one the setup
+#'   describes. The warning names the first bad record;
+#'   `readLines(file, n = ...)` shows the raw lines.
+#' - *No value labels.* Check that a `FORMAT` statement gives the
+#'   variable a format that a `VALUE` statement defines, and that
+#'   `commented_formats = TRUE` if they are in a comment. Pass every file
+#'   of a setup split across several.
+#' - *Tagged NAs became plain `NA`.* `factors = TRUE` does that. Read with
+#'   `factors = FALSE`; then
+#'   `haven::as_factor(haven::labelled(x, attr(x, "labels")))` gives a
+#'   factor with a level for each reason. `haven::as_factor(x)` on the
+#'   plain column ignores the labels.
+#' - *Values became missing under a `DO` block.* The reader skips
+#'   `IF ... THEN DO;` but runs the statements inside it on every record;
+#'   see [datparser_setup].
+#' - *`recodes = "tagged"` stops.* A variable recodes more codes to `.`
+#'   than it has letters `.a` to `.z` free. Use `recodes = "setup"`.
+#' - *"INPUT form not supported".* Only column input (`X 10-12`) is read,
+#'   not pointer controls, informats or list input.
+#'
+#' @section Speed and memory:
+#' On one million records of 31 columns (63 MB), a full read took 0.22 s
+#' on an Apple M-series Mac, and 0.07 s for five columns with
+#' `col_select`; asciiSetupReader 3.0.0 took 1.58 s and `readr::read_fwf()`
+#' 0.68 s (`scripts/bench-fixed-width.R` in the GitHub repository).
+#'
+#' The reader holds in memory the whole data file, an index of its
+#' records (24 bytes each), the text of every kept record for each string
+#' column selected, and the columns it returns. `skip` and `n_max` limit
+#' the rows returned, not the scan, so they save little time or memory;
+#' `col_select` saves both.
+#'
+#' Large files are read on up to three threads (on x86, half the
+#' processor count, up to three). The environment variable `DTA_THREADS`
+#' sets the most, such as `Sys.setenv(DTA_THREADS = 1)` for one.
+#'
+#' @section How it is tested:
+#' Expected values come from other open-source readers: asciiSetupReader
+#' for values and labels, and haven for tagged NAs. The package's tests
+#' compare `read_fixed_width()` with what asciiSetupReader and haven gave
+#' on a synthetic setup in CDC's style. Outside the package, scripts in
+#' the GitHub repository compare it with asciiSetupReader on all 21 NSFG
+#' female respondent and pregnancy files, and with dtaparser on `.dta`
+#' files made from them separately; those need CDC's files.
+#'
 #' @section Other packages:
 #' asciiSetupReader also reads text data through SAS (and SPSS) setup
 #' files. By default it replaces codes with their value labels and names
 #' columns by their variable labels; datparser keeps the codes and the
-#' setup's names, and puts both kinds of label in attributes. It does
-#' not run record-type selection,
-#' `RECFM=F` records or a setup split across files, which some NSFG
-#' cycles need. SAScii reads the `INPUT` columns of a setup but not its
-#' labels or recodes. readr's `read_fwf()` reads fixed-width
-#' files from column positions you give it, with no setup file.
-#' [haven::labelled()] and [haven::na_tag()] work on the columns datparser
-#' returns.
+#' setup's names, and puts both kinds of label in attributes.
+#' asciiSetupReader does not run record-type selection, `RECFM=F` records
+#' or a setup split across files, which some NSFG cycles need. SAScii
+#' reads the `INPUT` columns of a setup but not its labels or recodes.
+#' readr's `read_fwf()` reads fixed-width files from column positions you
+#' give it, with no setup file. [haven::labelled()] and [haven::na_tag()]
+#' work on the columns datparser returns.
 #'
-#' @keywords internal
+#' Coming from asciiSetupReader's `read_ascii_setup()`:
+#' - `use_value_labels = TRUE` (its default): `factors = TRUE` gives the
+#'   label text, as factor levels.
+#' - `select_columns`: `col_select`, which takes the setup's names.
+#' - `missing_values = "active"`: the default. `"all"`: also set
+#'   `include_commented_recodes = TRUE`. `"none"`: `recodes = "none"`
+#'   (the setup's other `IF` statements still run).
+#' - `use_clean_names = TRUE` (its default) names columns by their
+#'   labels; datparser keeps the setup's names and puts the label in
+#'   `attr(x, "label")`.
+#'
+#' @aliases datparser
 "_PACKAGE"

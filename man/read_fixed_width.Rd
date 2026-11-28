@@ -23,8 +23,8 @@ read_fixed_width(
 \item{setup}{Path to the SAS setup file, or several paths read in order
 as one setup, such as CDC's 2002 files
 \code{c("2002FemPregInput.sas", "2002FemPregVarLabel.sas", "2002FemPregValueLabel.sas")}. A statement may not run from one file
-into the next. With several, errors and warnings name a file by its
-place in \code{setup} (\code{"file 2 line 8"}).}
+into the next. With several, a message that names a line names its
+file by its place in \code{setup} (\code{"file 2 line 8"}).}
 
 \item{recodes}{What to do with the setup's missing-value recodes:
 \code{"setup"} applies them as written (a code recoded to \code{.} is \code{NA};
@@ -34,18 +34,28 @@ is missing: per variable, the codes recoded to \code{.} become tagged NAs
 code's label (\code{"(98) DK"}); \code{"none"} ignores them, so the codes stay
 numbers.}
 
-\item{col_select}{Columns to read: a character vector of names, or a
-tidyselect expression such as \code{tidyselect::all_of(names)}. All
-columns when \code{NULL}. Columns come back in the order selected. Only
-these are read, and only they are warned about.}
+\item{col_select}{Columns to return: a character vector of names, a
+bare name, or a tidyselect expression such as
+\code{tidyselect::all_of(names)}. All columns when \code{NULL}. Columns come
+back in the order selected. The reader scans only these columns
+(and the fields the setup's statements need), and warns about
+values that are not numbers only in them; the setup's own warnings
+and the check for short records still cover every column. A name the
+setup does not define is an error.}
 
-\item{skip}{Rows to skip at the start, after records are selected.}
+\item{skip}{The number of rows to leave out at the start, counted
+among the records the setup keeps: a number of 0 or more, rounded
+down.}
 
-\item{n_max}{The most rows to read; \code{Inf} for all.}
+\item{n_max}{The most rows to return, counted the same way: a number
+of 0 or more, rounded down, or \code{Inf} for all. \code{skip} and \code{n_max}
+limit the rows returned, not the scan: every kept record is still
+read to choose column types and to warn about bad values.}
 
-\item{factors}{Whether columns with value labels become factors. A
-factor cannot hold the tagged NAs that \code{recodes = "tagged"} makes,
-so the default keeps the numbers.}
+\item{factors}{Whether to turn into a factor each column that has a
+value label on at least one code that is not missing. A factor
+cannot hold the tagged NAs that \code{recodes = "tagged"} makes, so the
+default keeps the numbers.}
 
 \item{warn_extended_missing}{Whether to warn when \code{factors = TRUE}
 turns tagged NAs into plain \code{NA}. The warning has class
@@ -75,10 +85,11 @@ is read, and a commented rule never makes a read fail; see
 }
 \value{
 A tibble. Numeric columns take the smallest type that holds
-their values: integers when every value is a whole number within
--2,147,483,647 to 2,147,483,620, doubles otherwise, and doubles when
-the rows read hold tagged NAs, so a column's type can depend on
-\code{skip} and \code{n_max}. String columns are character, a blank field
+their values: integers when every value, in every record the setup
+keeps, is a whole number within -2,147,483,647 to 2,147,483,620, and
+doubles otherwise. A column is also a double when the rows returned
+hold a tagged NA, so a column's type can depend on \code{skip} and
+\code{n_max}. String columns are character, a blank field
 \code{""}. Every missing value is \code{NA}; the setup's \code{.A} to \code{.Z} and the
 letters \code{recodes = "tagged"} gives are tagged NAs, as haven makes
 them (\code{haven::na_tag()} reads the letter).

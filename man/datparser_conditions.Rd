@@ -14,15 +14,19 @@ catch or silence them.
 \section{The setup warning}{
 
 After a read, one warning of class \code{datparser_fixed_width_warning}
-shows the first eight messages, and the tibble's \code{warnings} attribute
-holds them all, so \code{attr(df, "warnings")} lists everything the reader
-skipped or changed. The messages are about:
+shows up to eight messages, each cut to 100 characters, and the
+tibble's \code{warnings} attribute holds them all in full, so
+\code{attr(df, "warnings")} lists everything the reader
+skipped or changed. With no messages there is no warning, and the
+attribute is \code{NULL}. The messages are about:
 \itemize{
-\item statements skipped (see \link{datparser_setup} for which);
+\item statements skipped (see \link{datparser_setup} for which), including
+commented recodes skipped under \code{include_commented_recodes = TRUE};
 \item value labels skipped, such as ranges or \code{OTHER} in \code{VALUE};
 \item a value label with stray quotes, such as \verb{2 = ""DAY AFTER" PILL"},
-read from its first quote to the last on its line (these come
-first);
+read from its first quote to the last on its line when the rest of
+that line has no \code{=} and ends with a quoted string (these come first
+in the warning);
 \item \code{LABEL}, \code{FORMAT} or \code{IF} naming a variable no \code{INPUT} defines;
 \item \code{INPUT} reading a name twice (it keeps the first position and the
 last columns' values);
@@ -32,6 +36,11 @@ and the first record;
 means the data file is not the one the setup describes;
 \item no record kept.
 }
+
+The last three look at every record the setup keeps, not only the
+rows \code{skip} and \code{n_max} return. The count of fields that are not
+numbers covers only the columns \code{col_select} picks; the check for
+short records and the setup's own messages cover the whole setup.
 
 A variable label with stray quotes, such as
 \verb{X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"}, is read from its
@@ -51,12 +60,20 @@ a warning of class \code{datparser_extended_missing} (also
 
 \section{Errors}{
 
-Errors are plain R errors (class \code{simpleError}), raised before any
-data are returned. One from the setup names its file and line, such
-as \verb{setup line 12: ...}, or \verb{setup file 2 line 8: ...} when \code{setup}
-has several files. \link{datparser_setup} lists what stops a read.
-\code{recodes = "tagged"} also stops when a variable recodes more codes than
-there are letters \code{.a} to \code{.z} left.
+An error stops the read, and nothing is returned. The reader's errors
+have no class of their own, so catch them with
+\code{tryCatch(..., error = )}. Most errors about a setup statement name
+its line, such as \verb{setup line 12: ...}, or \verb{setup file 2 line 8: ...}
+when \code{setup} has several files. \link{datparser_setup} lists what stops a
+read. Also:
+\itemize{
+\item \code{recodes = "tagged"} stops when a variable recodes more distinct
+codes to \code{.} than it has letters \code{.a} to \code{.z} free;
+\item a \code{col_select} naming a column the setup does not define gives
+tidyselect's error (class \code{vctrs_error_subscript_oob});
+\item a missing file, or an argument of the wrong type, gives an error
+that names it.
+}
 }
 
 \examples{

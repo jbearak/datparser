@@ -42,8 +42,10 @@ From GitHub, which builds the package from source:
 remotes::install_github("jbearak/datparser")
 ```
 
-From the package repository on GitHub Pages, which has binaries for
-macOS (arm64) and Windows (x86_64) and the source package:
+After the first release, the package repository on GitHub Pages will
+have binaries for macOS (arm64) and Windows (x86_64) and the source
+package. The repository is published when a version is tagged; there
+has been no release yet, so for now install from GitHub as above.
 
 ```r
 install.packages("datparser", repos = c("https://jbearak.github.io/datparser", getOption("repos")))
@@ -123,19 +125,25 @@ read_fixed_width("survey.dat", "survey.sas", factors = TRUE)$KIDS
 #> Levels: (0) None 2
 ```
 
-A factor's levels are the labelled codes and the other values read,
-in order of value.
+`factors = TRUE` turns each column with a value label on at least one
+code that is not missing into a factor. Its levels are the labelled
+codes and the other values read, in order of value; codes with the same
+label share a level.
 
-Numeric columns are integers when every value is a whole number from
--2,147,483,647 to 2,147,483,620, and doubles otherwise. A column that
-holds tagged NAs (below) in the rows read is a double, so a column's
-type can depend on `skip` and `n_max`. String columns are character,
-with `""` for a blank field. Records shorter than the setup's columns
-read as blank, which is `NA` for a number.
+Numeric columns are integers when every value, in every record the
+setup keeps, is a whole number from -2,147,483,647 to 2,147,483,620,
+and doubles otherwise. A column that holds tagged NAs (below) in the
+rows returned is a double, so a column's type can depend on `skip` and
+`n_max`. String columns are character, with `""` for a blank field.
+Columns past the end of a short record read as blank, which is `NA`
+for a number.
 
-`col_select` takes column names or a tidyselect expression. Only the
-selected columns are read and warned about, in the order selected.
-`skip` and `n_max` count the records the setup keeps.
+`col_select` takes column names or a tidyselect expression, and the
+columns come back in the order selected. The reader scans only those
+columns, and warns about bad numbers only in them; the setup's own
+warnings and the check for short records still cover every column.
+`skip` and `n_max` count the records the setup keeps, and limit the rows
+returned, not the scan.
 
 In R, `?read_fixed_width` documents every argument, and `?datparser`
 lists the other help pages.
@@ -147,7 +155,8 @@ lists the other help pages.
 - `"setup"` (the default) applies them as written. A code recoded to
   `.` becomes `NA`, and its value label is dropped. A code recoded to
   `.A` to `.Z` becomes a tagged NA, as haven makes them, and its label
-  moves to it.
+  moves to it (codes sent to the same letter share one label, their
+  texts joined by `" / "`).
 - `"tagged"` keeps the reason each value is missing. For each variable,
   the codes recoded to `.` become the tagged NAs `.a`, `.b`, ... in the
   order the setup names them, and each code's value label moves to its
@@ -166,17 +175,20 @@ read_fixed_width("survey.dat", "survey.sas", recodes = "none")$KIDS  # 2 98 99 0
 
 A letter means what that variable's labels say. Here `.a` is 98, "DK";
 in a variable whose setup recodes 97 "Refused" first, `.a` is
-"Refused". If a variable recodes more codes to `.` than it has letters
-free, `recodes = "tagged"` stops with an error; use `"setup"` for it.
+"Refused". If the setup itself sends some of a variable's codes to
+`.A` to `.Z`, those letters are skipped. If a variable recodes more
+distinct codes to `.` than it has letters free, `recodes = "tagged"`
+stops with an error; use `"setup"` for it.
 
 Only statements of the form `IF (X = a OR X = b ...) THEN X = .;` (or
 `.A` to `.Z`) on one numeric variable count as recodes. Other `IF`
 statements, such as `IF X >= 97 THEN X = .;`, run under every mode.
 
-With `factors = TRUE`, columns with value labels become factors. A
-factor cannot hold tagged NAs, so they become plain `NA`, with a
-warning of class `datparser_extended_missing` unless
-`warn_extended_missing = FALSE`.
+A factor cannot hold tagged NAs, so with `factors = TRUE` they become
+plain `NA`, with a warning of class `datparser_extended_missing` unless
+`warn_extended_missing = FALSE`. To keep the reasons in a factor, read
+with `factors = FALSE` and use
+`haven::as_factor(haven::labelled(x, attr(x, "labels")))`.
 
 `?datparser_missing` has the details.
 
@@ -206,7 +218,7 @@ without CDC's format catalog can run the file. The value labels are
 still there, so by default a comment that holds nothing but a
 `PROC FORMAT` step or a `FORMAT` statement is read as code. A comment
 that only mentions them stays a comment. `commented_formats = FALSE`
-reads every comment as a comment, and those files then have no value
+reads no such comment as code, and those files then have no value
 labels:
 
 ```r
@@ -276,40 +288,54 @@ setups use. `?datparser_setup` has the full list.
 | Statement | Read as |
 |---|---|
 | `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap. |
-| `INFILE ... LRECL=n RECFM=F` | Records of `n` bytes with no line breaks. Without `RECFM=F`, records are lines and `LRECL` cuts them. |
+| `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. |
 | `IF cond THEN DELETE;` `ELSE INPUT ...;` | Record selection, before `skip` and `n_max` count. |
 | `IF cond THEN X = value;` | Runs: recodes as `recodes` says, other assignments always. |
-| `X = INPUT(S, w.);` | A number made from a string variable. |
+| `X = INPUT(S, w.);` | A number made from the first `w` bytes of a string variable. |
 | `LABEL` | Variable labels. |
 | `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. |
-| `RUN`, `QUIT`, `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning. |
+| `RUN`, `QUIT` | End a `PROC` step, without a warning; they do not end the data step. |
+| `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning. |
 
-A condition compares an `INPUT` variable with a constant (`=`, `^=`,
-`<`, `<=`, `>`, `>=` or `EQ` to `GE`) and joins comparisons with `AND`,
-`OR` and parentheses.
+A condition compares an `INPUT` variable with a number, a quoted string
+or a missing value (`=`, `^=`, `~=`, `<`, `<=`, `>`, `>=`, or `EQ`,
+`NE`, `LT`, `LE`, `GT`, `GE`) and joins comparisons with `AND` (`&`),
+`OR` (`|`) and parentheses.
 
 Skipped with a warning: other procedures, `VALUE` ranges (`1-5`),
-`OTHER`, `LOW` and `HIGH`, character formats, `IN` lists, `DO` blocks,
-other assignments, and statements such as `DROP`, `KEEP` or `ARRAY`.
+`OTHER`, `LOW` and `HIGH`, character formats, `IN` lists, other
+assignments, and statements such as `DROP`, `KEEP` or `ARRAY`.
+
+**`DO` blocks are not skipped as a whole.** The reader skips
+`IF A = 1 THEN DO;` and `END;` with a warning, but reads the statements
+between them on their own, so an `IF B = 9 THEN B = .;` inside runs on
+every record, whatever `A` is. If a setup's warnings mention `DO`,
+check those variables, or rewrite the block as
+`IF A = 1 AND B = 9 THEN B = .;`.
 
 A read stops with an error at an `INPUT` form other than column input
 (pointer controls such as `@10`, informats such as `X 8.2`, list
-input), a setup with no `INPUT`, a quoted string that is not closed,
-`RECFM=F` without `LRECL`, or a data-step order whose result the reader
-cannot give.
+input), a setup with no `INPUT`, a name read both as a string and as a
+number, a quoted string that is not closed, `RECFM=F` without a
+positive `LRECL`, a data file that is not whole `RECFM=F` records, or a
+data-step order the reader cannot run in setup order: for example, a
+condition that reads a variable an earlier statement assigned.
+`?datparser_setup` lists them all.
 
-Setup and data files are read as UTF-8 when the whole file is valid
-UTF-8, and as Windows-1252 otherwise.
+Columns count bytes. Setup and data files are read as UTF-8 when the
+whole file is valid UTF-8, and as Windows-1252 otherwise.
 
 ## Warnings and errors
 
 Statements the reader does not run, such as other data-step code or a
 range in `VALUE`, are skipped with one warning of class
-`datparser_fixed_width_warning`. It shows the first eight messages; the
-tibble's `warnings` attribute lists them all. The same warning reports
+`datparser_fixed_width_warning`. It shows up to eight messages, each
+cut to 100 characters; the tibble's `warnings` attribute lists them all
+in full, and is `NULL` when there were none. The same warning reports
 fields that are not numbers (read as `NA`), records shorter than the
 setup's last column, names that `LABEL`, `FORMAT` or `IF` use but
-`INPUT` does not define, and a read that keeps no record.
+`INPUT` does not define, and a read that keeps no record. Those checks
+look at every record the setup keeps, not only the rows returned.
 
 ```r
 writeLines(c("DATA; INPUT ID 1-3 KIDS 4-5;", "KEEP ID KIDS;"), "keep.sas")
@@ -334,10 +360,13 @@ in CDC's 2011-2013 to 2015-2017 setups, is read from its first quote
 to its last, without a warning. A value label with stray quotes, such
 as `2 = ""DAY AFTER" PILL"` as in one of CDC's 2002 setups, is read
 from its first quote to the last on its line, with a warning, when the
-rest of that line has no `=`; the next value keeps its own label.
+rest of that line has no `=` and ends with a quoted string; the next
+value keeps its own label.
 
-Errors are plain R errors, raised before any data come back. One from
-the setup names the line, and the file when there are several:
+An error stops the read, and nothing comes back. The reader's errors
+have no class of their own; catch them with `tryCatch(..., error = )`.
+Most errors about a setup statement name its line, and the file when
+there are several:
 
 ```r
 writeLines("DATA; INPUT ID 1-3 @10 AGE 2.;", "pointer.sas")
@@ -345,7 +374,9 @@ tryCatch(read_fixed_width("survey.dat", "pointer.sas"), error = conditionMessage
 #> [1] "setup line 1: INPUT form not supported at \"@ 10 AGE 2.\": only column input (name [$] start-end) is read"
 ```
 
-`?datparser_conditions` lists every kind of warning and error.
+A `col_select` naming a column the setup lacks gives tidyselect's
+error instead. `?datparser_conditions` lists every kind of warning and
+error.
 
 ## Speed and memory
 
@@ -361,28 +392,33 @@ On an Apple M-series Mac with R 4.6.2:
 | `asciiSetupReader::read_ascii_setup()` 3.0.0 | 1.58 s |
 | `readr::read_fwf()` 2.2.0, columns only, no labels | 0.68 s |
 
-Each reader got the same columns. readr was given their positions;
-the other two read them from the setup and also applied the labels
-and recodes.
+The three full reads use the same 31 column positions. readr was
+given them; the other two read them from the setup and also applied
+the labels and recodes.
 
-The data file is read into memory whole, and the columns are filled
-from it, so a read needs about the file's size plus the size of the
-columns returned. `col_select` saves both time and memory: the reader
-does not scan or return the columns you leave out. Large files are read on up to three
-threads (on x86, half the processor count, up to three). Set the
-environment variable `DTA_THREADS` to change the most; `DTA_THREADS=1`
-uses one.
+The reader holds in memory the whole data file, an index of its records
+(24 bytes each), the text of every kept record for each string column
+selected, and the columns it returns. `col_select` saves time and
+memory: the reader does not scan or return the columns you leave out.
+`skip` and `n_max` limit the rows returned but not the scan, so they
+save little. Large files are read on up to three threads (on x86, half
+the processor count, up to three). Set the environment variable
+`DTA_THREADS` to change the most; `DTA_THREADS=1` uses one.
 
 ## Reading the NSFG
 
 CDC's setup files are at
 <https://ftp.cdc.gov/pub/Health_Statistics/NCHS/Datasets/NSFG/sas/> and
-the data files one directory up. A cycle's setup and data file share a
-stem:
+the data files one directory up. For 2017-2019:
 
 ```r
 resp <- read_fixed_width("2017_2019_FemRespData.dat", "2017_2019_FemRespSetup.sas")
 ```
+
+Earlier cycles name their files less regularly (`1976NSFGData.dat`
+goes with both `1976FemRespSetup.sas` and `1976PregSetup.sas`);
+`?datparser_nsfg` has a table pairing every setup with its data
+file.
 
 - 1976 and 1982 keep respondent and pregnancy records in one data
   file. Read it through each setup; each selects its own record type.
@@ -394,13 +430,15 @@ resp <- read_fixed_width("2017_2019_FemRespData.dat", "2017_2019_FemRespSetup.sa
   default `commented_formats = TRUE` reads.
 
 Respondent files have thousands of variables, so `col_select` is worth
-using. `n_max = 0` returns every column's name and labels with no rows.
+using. `n_max = 0` returns every column's name and labels with no rows,
+though it still scans the data. To check a read, compare `nrow()` with
+the count in CDC's codebook and look at `attr(df, "warnings")`.
 `?datparser_nsfg` has more. CDC's files are not part of this
 repository, and nothing made from them may be committed to it.
 
 ## Troubleshooting
 
-- **Every value is `NA`, or a warning says records are shorter than a
+- **Many values are `NA`, or a warning says records are shorter than a
   column.** The data file is probably not the one the setup describes:
   check the stem, and for 1976 and 1982 that you used the setup for the
   record type you want.
@@ -411,10 +449,14 @@ repository, and nothing made from them may be committed to it.
   the variable, and that `commented_formats` is `TRUE` if the formats
   are in a comment. For a 2002-style setup, pass every file.
 - **Tagged NAs vanished.** `factors = TRUE` turns them into plain `NA`.
-  Read with `factors = FALSE` and convert with `haven::as_factor()`
-  when you need both.
-- **`recodes = "tagged"` stops.** A variable recodes more than 26 codes
-  to `.`. Use `recodes = "setup"`.
+  Read with `factors = FALSE`, then
+  `haven::as_factor(haven::labelled(x, attr(x, "labels")))` gives a
+  factor with a level for each reason. `haven::as_factor(x)` on the
+  plain column ignores the labels.
+- **Values became missing that should not have.** Look for `DO` in the
+  warnings: the statements inside a `DO` block run on every record.
+- **`recodes = "tagged"` stops.** A variable recodes more distinct codes
+  to `.` than it has letters `.a` to `.z` free. Use `recodes = "setup"`.
 - **"INPUT form not supported".** The setup uses pointer controls,
   informats or list input, which datparser does not read. Only column
   input (`X 10-12`) is supported.
@@ -465,8 +507,12 @@ fixed-width reads is asciiSetupReader (MIT), with haven for tagged NAs
 - `tests/testthat/test-nsfg-cross-format.R` compares
   `read_fixed_width()` on the same 21 files with dtaparser's
   `read_dta()` on `.dta` files that dta-parser's `bench/nsfg/make.py`
-  makes from them with pandas: keys, values, missing positions and
-  every value label, ignoring only the case of label text. It runs
+  makes from them with pandas: rows, keys, values, missing positions
+  and every value label. It ignores the case of column names and label
+  text, and allows a difference only where CDC's programs or the
+  `.dta` storage type explain it (single-precision storage, a code
+  CDC's SAS and Stata programs label differently, or a value the SAS
+  setup's data step changes). It runs
   only when `NSFG_DIR`, `NSFG_SETUP_DIR`, `NSFG_STATA_DIR` and
   `NSFG_DTA_DIR` are set, against the dtaparser commit pinned in
   `tests/testthat/nsfg-counterpart.dcf`; the file says how. dta-parser

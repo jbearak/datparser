@@ -13,8 +13,8 @@
 #'   as one setup, such as CDC's 2002 files
 #'   `c("2002FemPregInput.sas", "2002FemPregVarLabel.sas",
 #'   "2002FemPregValueLabel.sas")`. A statement may not run from one file
-#'   into the next. With several, errors and warnings name a file by its
-#'   place in `setup` (`"file 2 line 8"`).
+#'   into the next. With several, a message that names a line names its
+#'   file by its place in `setup` (`"file 2 line 8"`).
 #' @param recodes What to do with the setup's missing-value recodes:
 #'   `"setup"` applies them as written (a code recoded to `.` is `NA`;
 #'   one recoded to `.A` is a tagged NA); `"tagged"` keeps why each value
@@ -22,15 +22,25 @@
 #'   `.a`, `.b`, ... in the order the setup names them, each with its
 #'   code's label (`"(98) DK"`); `"none"` ignores them, so the codes stay
 #'   numbers.
-#' @param col_select Columns to read: a character vector of names, or a
-#'   tidyselect expression such as `tidyselect::all_of(names)`. All
-#'   columns when `NULL`. Columns come back in the order selected. Only
-#'   these are read, and only they are warned about.
-#' @param skip Rows to skip at the start, after records are selected.
-#' @param n_max The most rows to read; `Inf` for all.
-#' @param factors Whether columns with value labels become factors. A
-#'   factor cannot hold the tagged NAs that `recodes = "tagged"` makes,
-#'   so the default keeps the numbers.
+#' @param col_select Columns to return: a character vector of names, a
+#'   bare name, or a tidyselect expression such as
+#'   `tidyselect::all_of(names)`. All columns when `NULL`. Columns come
+#'   back in the order selected. The reader scans only these columns
+#'   (and the fields the setup's statements need), and warns about
+#'   values that are not numbers only in them; the setup's own warnings
+#'   and the check for short records still cover every column. A name the
+#'   setup does not define is an error.
+#' @param skip The number of rows to leave out at the start, counted
+#'   among the records the setup keeps: a number of 0 or more, rounded
+#'   down.
+#' @param n_max The most rows to return, counted the same way: a number
+#'   of 0 or more, rounded down, or `Inf` for all. `skip` and `n_max`
+#'   limit the rows returned, not the scan: every kept record is still
+#'   read to choose column types and to warn about bad values.
+#' @param factors Whether to turn into a factor each column that has a
+#'   value label on at least one code that is not missing. A factor
+#'   cannot hold the tagged NAs that `recodes = "tagged"` makes, so the
+#'   default keeps the numbers.
 #' @param warn_extended_missing Whether to warn when `factors = TRUE`
 #'   turns tagged NAs into plain `NA`. The warning has class
 #'   `datparser_extended_missing` (and `dtaparser_extended_missing`, as
@@ -55,10 +65,11 @@
 #'   is read, and a commented rule never makes a read fail; see
 #'   [datparser_missing] for the rules.
 #' @return A tibble. Numeric columns take the smallest type that holds
-#'   their values: integers when every value is a whole number within
-#'   -2,147,483,647 to 2,147,483,620, doubles otherwise, and doubles when
-#'   the rows read hold tagged NAs, so a column's type can depend on
-#'   `skip` and `n_max`. String columns are character, a blank field
+#'   their values: integers when every value, in every record the setup
+#'   keeps, is a whole number within -2,147,483,647 to 2,147,483,620, and
+#'   doubles otherwise. A column is also a double when the rows returned
+#'   hold a tagged NA, so a column's type can depend on `skip` and
+#'   `n_max`. String columns are character, a blank field
 #'   `""`. Every missing value is `NA`; the setup's `.A` to `.Z` and the
 #'   letters `recodes = "tagged"` gives are tagged NAs, as haven makes
 #'   them (`haven::na_tag()` reads the letter).

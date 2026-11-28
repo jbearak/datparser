@@ -35,31 +35,40 @@ one label, their texts joined by \code{" / "}.
 variable, the codes recoded to \code{.} become the tagged NAs \code{.a},
 \code{.b}, ... in the order the setup names them, and each code's value
 label moves to its letter. Letters the setup itself assigns to that
-variable are not reused. If a variable recodes more codes than it
-has letters free, the read stops with an error; use \code{"setup"} for
-that file.
+variable (with \code{.A} to \code{.Z}) are skipped. If a variable recodes more
+distinct codes to \code{.} than it has letters free, the read stops with
+an error; use \code{"setup"} for that file.
 \item \code{recodes = "none"} ignores the recodes, so the codes stay numbers
 with their labels.
 }
 
-A letter means what that variable's labels say: \code{.a} is the first
-code recoded for that variable, so it can stand for "Don't know" in
-one column and "Refused" in another.
+A letter means what that variable's labels say. The first code a
+variable recodes to \code{.} takes the first letter the setup leaves free
+for it (usually \code{.a}), so \code{.a} can stand for "Don't know" in one
+column and "Refused" in another.
 }
 
 \section{Tagged NAs}{
 
 A tagged NA is haven's way of storing \code{.a} to \code{.z} in a double: it is
 \code{NA} to R (\code{is.na()} is \code{TRUE}), and \code{\link[haven:na_tag]{haven::na_tag()}} returns its
-letter. A column holding one is a double, so it can be a double in one
-read and an integer in another, depending on \code{skip} and \code{n_max}. The
-\code{labels} attribute holds tagged NAs too, named by their text.
-\code{haven::labelled(x, attr(x, "labels"))} makes a column into haven's
-class, and \code{haven::as_factor()} can then use the labels.
+letter. A column with a tagged NA in the rows returned is a double, so
+it can be a double in one read and an integer in another, depending on
+\code{skip} and \code{n_max}. The \code{labels} attribute holds tagged NAs too, named
+by their text.
 
-With \code{factors = TRUE}, a factor cannot hold tagged NAs, so they become
-plain \code{NA}, with a warning of class \code{datparser_extended_missing} unless
-\code{warn_extended_missing = FALSE}.
+\code{haven::labelled(x, attr(x, "labels"))} makes a column into haven's
+class. \code{haven::as_factor()} on that gives a factor with a level for
+each label, tagged NAs included, so the reasons stay apart; called on
+the plain column, it ignores the labels.
+
+With \code{factors = TRUE}, each column with a value label on at least one
+code that is not missing becomes a factor. A factor cannot hold tagged
+NAs, so they become plain \code{NA}, with a warning of class
+\code{datparser_extended_missing} unless \code{warn_extended_missing = FALSE}.
+A column whose labels are all on tagged NAs stays a double and keeps
+its tags. To have both, read with \code{factors = FALSE} and make the
+factor yourself, keeping the numeric column.
 }
 
 \section{Recodes the setup has commented out}{

@@ -17,13 +17,36 @@ The setup files are at
 \url{https://ftp.cdc.gov/pub/Health_Statistics/NCHS/Datasets/NSFG/sas/},
 and the data files are one directory up, at
 \url{https://ftp.cdc.gov/pub/Health_Statistics/NCHS/Datasets/NSFG/}.
-A cycle's setup and data file share a stem: for 2017-2019,
-\verb{2017_2019_FemRespSetup.sas} describes \verb{2017_2019_FemRespData.dat}.
+For 2017-2019, \verb{2017_2019_FemRespSetup.sas} describes
+\verb{2017_2019_FemRespData.dat}. Earlier cycles name their files less
+regularly; the table below pairs them.
 
 \if{html}{\out{<div class="sourceCode">}}\preformatted{library(datparser)
 resp <- read_fixed_width("2017_2019_FemRespData.dat", "2017_2019_FemRespSetup.sas")
 preg <- read_fixed_width("2017_2019_FemPregData.dat", "2017_2019_FemPregSetup.sas")
 }\if{html}{\out{</div>}}
+}
+
+\section{Which setup reads which data file}{
+\tabular{lll}{
+   Cycle \tab Setup \tab Data file \cr
+   1973 \tab \verb{1973FemRespSetup.sas} \tab \verb{1973NSFGData.dat} \cr
+   1976 \tab \verb{1976FemRespSetup.sas}, \verb{1976PregSetup.sas} \tab \verb{1976NSFGData.dat} (both) \cr
+   1982 \tab \verb{1982FemRespSetup.sas}, \verb{1982PregSetup.sas} \tab \verb{1982NSFGData.dat} (both) \cr
+   1988 \tab \verb{1988FemRespSetup.sas} \tab \verb{1988FemRespData.dat} \cr
+   1988 \tab \verb{1988PregSetup.sas} \tab \verb{1988PregData.dat} \cr
+   1995 \tab \verb{1995FemRespSetup.sas} \tab \verb{1995FemRespData.dat} \cr
+   1995 \tab \verb{1995FemPregFile.sas} \tab \verb{1995PregData.dat} \cr
+   2002 \tab \verb{2002FemRespInput.sas}, \verb{2002FemRespVarLabel.sas}, \verb{2002FemRespValueLabel.sas} \tab \verb{2002FemResp.dat} \cr
+   2002 \tab \verb{2002FemPregInput.sas}, \verb{2002FemPregVarLabel.sas}, \verb{2002FemPregValueLabel.sas} \tab \verb{2002FemPreg.dat} \cr
+   2006-2010 \tab \verb{2006_2010_FemRespSetup.sas} \tab \verb{2006_2010_FemResp.dat} \cr
+   2006-2010 \tab \verb{2006_2010_FemPregSetup.sas} \tab \verb{2006_2010_FemPreg.dat} \cr
+   2011-2013 to 2017-2019 \tab \verb{<cycle>_FemRespSetup.sas} \tab \verb{<cycle>_FemRespData.dat} \cr
+   2011-2013 to 2017-2019 \tab \verb{<cycle>_FemPregSetup.sas} \tab \verb{<cycle>_FemPregData.dat} \cr
+}
+
+
+\verb{<cycle>} is \verb{2011_2013}, \verb{2013_2015}, \verb{2015_2017} or \verb{2017_2019}.
 }
 
 \section{What differs by cycle}{
@@ -46,15 +69,31 @@ reads them, so the value labels are there.
 
 \section{Wide files}{
 
-Respondent files have thousands of variables. \code{col_select} reads only
-the ones you name, which is faster and warns only about them:
+Respondent files have thousands of variables. \code{col_select} returns
+only the ones you name, and the reader scans only those (and any that
+the setup's statements need), which is faster:
 
 \if{html}{\out{<div class="sourceCode">}}\preformatted{read_fixed_width("2017_2019_FemRespData.dat", "2017_2019_FemRespSetup.sas",
                  col_select = c(CASEID, tidyselect::starts_with("AGE")))
 }\if{html}{\out{</div>}}
 
-Use \code{n_max = 0} to read every variable's name and labels without its
-values.
+\code{n_max = 0} returns every variable's name and labels with no rows.
+It still scans every record, and warns about the data as a full read
+would.
+}
+
+\section{Checking a read}{
+
+\itemize{
+\item Compare \code{nrow()} with the number of respondents or pregnancies in
+CDC's codebook for the cycle.
+\item Look at \code{attr(df, "warnings")}. Many reads give some: \code{VALUE}
+ranges such as \code{1-5 = '...'} are skipped, so those codes have no
+label. A warning that records are short, or that many values are not
+numbers, means the setup and data file do not match.
+\item Spot-check a variable you know: \code{table(df$X, useNA = "ifany")}
+against the codebook's frequencies, and \code{attr(df$X, "labels")}.
+}
 }
 
 \section{Keeping why a value is missing}{
@@ -70,8 +109,8 @@ label, and \code{recodes = "none"} keeps the codes as numbers
 \code{scripts/check-nsfg.R} in the GitHub repository compares
 \code{read_fixed_width()} with asciiSetupReader on all 21 files, and
 \code{tests/testthat/test-nsfg-cross-format.R} compares it with dtaparser's
-reading of \code{.dat} files converted to Stata format. Both need CDC's
-files and run only on a local copy.
+\code{read_dta()} on \code{.dta} files made separately, with pandas, from the
+same CDC files. Both need CDC's files and run only on a local copy.
 }
 
 \seealso{
