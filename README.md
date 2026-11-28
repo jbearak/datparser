@@ -200,6 +200,15 @@ fixed-width reads is asciiSetupReader (MIT), with haven for tagged NAs
   asciiSetupReader on all 21 NSFG female respondent and pregnancy files.
   It needs CDC's files, which are not in this repository; the script
   says where to get them.
+- `tests/testthat/test-nsfg-cross-format.R` compares
+  `read_fixed_width()` on the same 21 files with dtaparser's
+  `read_dta()` on `.dta` files that dta-parser's `bench/nsfg/make.py`
+  makes from them with pandas: keys, values, missing positions and
+  every value label, ignoring only the case of label text. It runs
+  only when `NSFG_DIR`, `NSFG_SETUP_DIR`, `NSFG_STATA_DIR` and
+  `NSFG_DTA_DIR` are set, against the dtaparser commit pinned in
+  `tests/testthat/nsfg-counterpart.dcf`; the file says how. dta-parser
+  runs the same file against a pinned datparser.
 
 Run the R tests against an installed package with
 `testthat::test_dir("tests/testthat", package = "datparser", load_package = "installed")`.
