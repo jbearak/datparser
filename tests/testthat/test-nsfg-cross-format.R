@@ -97,14 +97,14 @@ nsfg_text <- function(paths) {
 # Statements of a program, split at semicolons outside double quotes.
 # SAS block comments are not dropped: from 2006-2010 on, CDC wraps the
 # PROC FORMAT step and FORMAT statement in them.
-nsfg_statements <- function(text) {
+nsfg_statements <- function(text, comments = FALSE) {
   chars <- strsplit(text, "")[[1]]
   quoted <- cumsum(chars == '"') %% 2 == 1
   cut <- which(chars == ";" & !quoted)
   starts <- c(1, cut + 1)
   ends <- c(cut - 1, length(chars))
   out <- substring(text, starts, ends)
-  out <- gsub("/\\*|\\*/", " ", out)
+  if (!comments) out <- gsub("/\\*|\\*/", " ", out)
   trimws(out[nzchar(trimws(out))])
 }
 
@@ -165,7 +165,7 @@ nsfg_evidence <- function(sas_text, do_text = NULL, dct_text = NULL) {
     m <- regmatches(dct_text, gregexpr("_column\\(\\d+\\)\\s+float\\s+\\w+", dct_text))[[1]]
     floats <- toupper(sub(".*float\\s+", "", m))
   }
-  list(statements = st, fmt = fmt, value_blocks = value_blocks, do_blocks = do_blocks,
+  list(statements = st, raw_statements = nsfg_statements(sas_text, comments = TRUE), fmt = fmt, value_blocks = value_blocks, do_blocks = do_blocks,
        do_sets = do_sets, floats = floats, has_do = !is.null(do_text), fw_warnings = character())
 }
 
@@ -185,8 +185,8 @@ nsfg_block_lines <- function(block, sas) {
   lines <- lines[nzchar(lines)]
   sep <- if (sas) "\\s*=\\s*" else "\\s+"
   key <- "[-.$\\w]+(\\s*-\\s*[-.\\w]+)?"
-  one <- grepl(paste0("^", key, sep, "[\"'].*[\"']$"), lines, perl = TRUE) &
-    !grepl(paste0("[\"']\\s+", key, sep, "[\"']"), lines, perl = TRUE)
+  one <- grepl(paste0("^", key, sep, "([\"']).*\\2$"), lines, perl = TRUE) &
+    !grepl(paste0("[\"']\\s*", key, sep, "[\"']"), lines, perl = TRUE)
   if (all(one)) lines else NULL
 }
 
@@ -367,12 +367,15 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
 # The text of column v in record i of the .dat, by its INPUT position;
 # only where every record is a row (no record-type selection).
 nsfg_raw_field <- function(ev, v, i) {
-  inputs <- ev$statements[grepl("^(else\\s+)?input\\s", ev$statements, ignore.case = TRUE)]
-  pos <- regmatches(inputs, regexec(paste0("(?i)(^|\\s)", v, "\\s+\\$?\\s*(\\d+)-(\\d+)"), inputs, perl = TRUE))
-  pos <- pos[lengths(pos) == 4]
+  # Comments dropped; the column must be read exactly once.
+  st <- trimws(gsub("/\\*.*?\\*/", " ", ev$raw_statements, perl = TRUE))
+  inputs <- st[grepl("^(else\\s+)?input\\s", st, ignore.case = TRUE)]
+  pattern <- paste0("(?i)(?<!\\S)", v, "\\s+\\$?\\s*(\\d+)-(\\d+)")
+  pos <- unlist(regmatches(inputs, gregexpr(pattern, inputs, perl = TRUE)))
   if (length(pos) != 1 || is.null(ev$dat) || any(grepl("@$", ev$statements))) return(NA_character_)
+  from_to <- as.integer(regmatches(pos, regexec("(\\d+)-(\\d+)$", pos))[[1]][2:3])
   line <- readLines(ev$dat, n = i, warn = FALSE)[i]
-  trimws(substr(line, as.integer(pos[[1]][3]), as.integer(pos[[1]][4])))
+  trimws(substr(line, from_to[1], from_to[2]))
 }
 
 `%|%` <- function(a, b) if (is.null(a) || length(a) == 0 || is.na(a[1])) b else a[[1]]
@@ -687,6 +690,10 @@ test_that("SAS data-step evidence explains only what the setup says", {
   ev3 <- nsfg_evidence("DATA x; INFILE 'x'; INPUT INT_ID 1-5 TEMP $;\n* TEMP $ 7-10;\nif int_id=1 then TEMP='0000';")
   ev3$dat <- dat
   expect_match(nsfg_compare(fw[1:2], d, "INT_ID", ev3, dta_from_sas = TRUE)$problems, "TEMP: values differ in 1 rows")
+  # a position inside a comment in INPUT is not the field's
+  ev4 <- nsfg_evidence("DATA x; INFILE 'x'; INPUT INT_ID 1-5 /* TEMP $ 7-10 */ TEMP $ 12-15;\nif int_id=1 then TEMP='0000';")
+  ev4$dat <- dat
+  expect_match(nsfg_compare(fw[1:2], d, "INT_ID", ev4, dta_from_sas = TRUE)$problems, "TEMP: values differ in 1 rows")
   # a correction whose id is missing reports, rather than stops
   fw6 <- fw; fw6$INT_ID[1] <- NA
   expect_true(length(nsfg_compare(fw6, d, "INT_ID", ev, dta_from_sas = TRUE)$problems) > 0)
@@ -715,6 +722,8 @@ test_that("evidence entries are whole lines, and the last one for a code counts"
   expect_false(nsfg_block_says("\n 1 \"one\" 2 \"two\"", "2", NA, sas = FALSE))
   expect_false(nsfg_block_says("\n 1 \"one\" 2 \"two\"", "1", "one\" 2 \"two", sas = FALSE))
   expect_true(nsfg_block_says("\n 1 \"old\"\n 1 \"new\", modify", "1", "new", sas = FALSE))
+  expect_false(nsfg_block_says("\n 1 = \"one\"2 = \"two\"", "2", NA, sas = TRUE))
+  expect_false(nsfg_block_says("\n 1 = \"one'", "1", "one", sas = TRUE))
   expect_false(nsfg_block_says("\n 1 = \"text 99 'wrong' 100 'still'\"", "99", "wrong", sas = TRUE))
   expect_true(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "new", sas = FALSE))
   expect_false(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "old", sas = FALSE))
