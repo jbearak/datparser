@@ -178,10 +178,14 @@ nsfg_escape <- function(s) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", s)
 nsfg_block_says <- function(block, code, text, sas) {
   if (is.null(block)) return(is.na(text))
   sep <- if (sas) "\\s*=\\s*" else "\\s+"
-  entry <- paste0("(^|\\s)", nsfg_escape(code), sep, "[\"']")
-  if (is.na(text)) return(!grepl(entry, block, perl = TRUE))
-  next_entry <- if (sas) "(?=\\s*($|[-.$\\w]+(\\s*-\\s*[-.\\w]+)?\\s*=))" else "(?=\\s*($|-?\\d+\\s+[\"']|\\.[a-z]?\\s+[\"']))"
-  grepl(paste0(entry, nsfg_escape(tolower(text)), "[\"']", next_entry), tolower(block), perl = TRUE)
+  # CDC writes one entry per line; a later entry for a code replaces an
+  # earlier one (Stata's `label define ..., modify`).
+  lines <- trimws(strsplit(block, "\n")[[1]])
+  start <- paste0("^", nsfg_escape(code), sep, "[\"']")
+  lines <- lines[grepl(start, lines, perl = TRUE)]
+  if (is.na(text)) return(!length(lines))
+  length(lines) > 0 &&
+    grepl(paste0(start, nsfg_escape(tolower(text)), "[\"']$"), tolower(lines[length(lines)]), perl = TRUE)
 }
 
 # Codes of a SAS VALUE block that read_fixed_width reported it could not
@@ -196,9 +200,13 @@ nsfg_warned_codes <- function(warnings, block_name, block) {
   keys <- vapply(w[lengths(w) == 2], `[`, "", 2)
   keys <- keys[grepl("['\"]", keys)]
   if (!length(keys)) return(character())
+  # code -> what read_fixed_width must give it: "" for the code whose
+  # label opens with "", no label (NA) for the code the key swallowed.
   swallowed <- sub(".*?(-?\\d+)$", "\\1", keys[grepl("\\d$", keys)], perl = TRUE)
-  opened <- regmatches(block, gregexpr("(^|\\s)-?\\d+\\s*=\\s*\"\"[^\"\\s]", block, perl = TRUE))[[1]]
-  unique(c(swallowed, sub("^\\s*(-?\\d+).*", "\\1", opened)))
+  opened <- regmatches(block, gregexpr("(^|\\n)\\s*-?\\d+\\s*=\\s*\"\"[^\"\\s]", block, perl = TRUE))[[1]]
+  opened <- sub("^\\s*(-?\\d+).*", "\\1", opened)
+  c(stats::setNames(rep("", length(opened)), opened),
+    stats::setNames(rep(NA_character_, length(swallowed)), swallowed))
 }
 
 # One column's labels as code -> text.
@@ -223,6 +231,10 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
   why <- function(reason, what) explained[[reason]] <<- c(explained[[reason]], what)
   stats <- list(values = 0, label_columns = 0, label_codes = 0, exact_label_columns = 0,
                 case_only_columns = character(), var_label_differ = 0)
+  for (side in list(list("read_fixed_width", names(fw)), list("read_dta", names(dta)))) {
+    dup <- side[[2]][duplicated(toupper(side[[2]]))]
+    if (length(dup)) bad(side[[1]], " has names that differ only in case: ", paste(dup, collapse = ", "))
+  }
   names(fw) <- toupper(names(fw))
   names(dta) <- toupper(names(dta))
   if (nrow(fw) != nrow(dta)) bad("rows: read_fixed_width ", nrow(fw), ", read_dta ", nrow(dta))
@@ -231,7 +243,9 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
     # A record-type field the setup reads with INPUT ... @; or a column a
     # data step derives (v = ...;): datparser keeps them, make.py does not.
     held <- grepl(paste0("^input\\s+", v, "\\s+\\d+(-\\d+)?\\s*\\$?\\s*@$"), st, ignore.case = TRUE)
-    derived <- grepl(paste0("^", v, "\\s*="), st, ignore.case = TRUE)
+    inputs <- st[grepl("^(else\\s+)?input\\s", st, ignore.case = TRUE)]
+    read <- any(grepl(paste0("(^|\\s)", v, "(\\s|$)"), inputs, ignore.case = TRUE))
+    derived <- !read & grepl(paste0("^", v, "\\s*="), st, ignore.case = TRUE)
     if (dta_from_sas && any(held)) why("SAS record-type field", v)
     else if (dta_from_sas && any(derived)) why("SAS data step derives it", v)
     else bad(v, ": only in read_fixed_width")
@@ -279,6 +293,8 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
         if (toupper(f[4]) != v || !toupper(f[2]) %in% names(fw)) next
         id <- as.character(unclass(fw[[toupper(f[2])]]))
         hit <- diff[id[diff] == f[3] & x[diff] == f[5]]
+        # The .dta must hold what the .dat says there, before the correction.
+        hit <- hit[vapply(hit, function(i) identical(y[i], nsfg_raw_field(ev, v, i)), TRUE)]
         if (length(hit)) why("SAS data step corrects it", paste0(v, " (", length(hit), " rows)"))
         diff <- setdiff(diff, hit)
       }
@@ -309,8 +325,8 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
       for (i in which(!same)) {
         ok <- found && nsfg_block_says(sas_block, codes[i], ta[i], sas = TRUE) &&
           nsfg_block_says(do_block, codes[i], tb[i], sas = FALSE)
-        if (!ok && found && !is.null(sas_block) &&
-            codes[i] %in% nsfg_warned_codes(ev$fw_warnings, name, sas_block) &&
+        warned <- if (!ok && found && !is.null(sas_block)) nsfg_warned_codes(ev$fw_warnings, name, sas_block) else character()
+        if (codes[i] %in% names(warned) && identical(ta[i], unname(warned[codes[i]])) &&
             nsfg_block_says(do_block, codes[i], tb[i], sas = FALSE)) {
           why("malformed SAS label, which read_fixed_width warned about", paste0(v, " ", codes[i]))
           next
@@ -329,6 +345,16 @@ nsfg_compare <- function(fw, dta, keys, ev = NULL, floats = character(), dta_fro
     if (!identical(la, lb)) stats$var_label_differ <- stats$var_label_differ + 1
   }
   list(problems = problems, explained = explained, stats = stats)
+}
+
+# The text of column v in record i of the .dat, by its INPUT position;
+# only where every record is a row (no record-type selection).
+nsfg_raw_field <- function(ev, v, i) {
+  pos <- regmatches(ev$statements, regexec(paste0("(?i)(^|\\s)", v, "\\s+\\$?\\s*(\\d+)-(\\d+)"), ev$statements, perl = TRUE))
+  pos <- pos[lengths(pos) == 4]
+  if (length(pos) != 1 || is.null(ev$dat) || any(grepl("@$", ev$statements))) return(NA_character_)
+  line <- readLines(ev$dat, n = i, warn = FALSE)[i]
+  trimws(substr(line, as.integer(pos[[1]][3]), as.integer(pos[[1]][4])))
 }
 
 `%|%` <- function(a, b) if (is.null(a) || length(a) == 0 || is.na(a[1])) b else a[[1]]
@@ -375,9 +401,11 @@ nsfg_read <- function(pair, env) {
   json <- sub("\\.dta$", ".json", dta)
   if (anyNA(c(dat, setup, dta))) return(NULL)
   prov <- jsonlite::fromJSON(json)
-  # The .dta must be made from this very .dat file.
-  if (!identical(prov$sources$data$md5, unname(tools::md5sum(dat)))) {
-    stop(pair$stem, ": ", basename(dta), " was made from another ", pair$dat)
+  # The .dta must be the one make.py wrote, from these very CDC files.
+  expect_identical(prov$dta_md5, unname(tools::md5sum(dta)), label = paste(pair$stem, ".dta MD5 against its .json"))
+  expect_identical(prov$sources$data$md5, unname(tools::md5sum(dat)), label = paste(pair$stem, ".dat MD5"))
+  if (is.null(pair$dct)) {
+    expect_identical(prov$sources$sas$md5, unname(tools::md5sum(setup[1])), label = paste(pair$stem, "SAS setup MD5"))
   }
   dct <- do <- NULL
   if (!is.null(pair$dct)) {
@@ -385,9 +413,7 @@ nsfg_read <- function(pair, env) {
     do <- nsfg_find(env$NSFG_STATA_DIR, pair$do)
     if (anyNA(c(dct, do))) return(NULL)
     for (k in c("dct", "do")) {
-      if (!identical(prov$sources[[k]]$md5, unname(tools::md5sum(get(k))))) {
-        stop(pair$stem, ": ", basename(dta), " was made from another ", basename(get(k)))
-      }
+      expect_identical(prov$sources[[k]]$md5, unname(tools::md5sum(get(k))), label = paste(pair$stem, k, "MD5"))
     }
   }
   read_fixed_width <- getExportedValue("datparser", "read_fixed_width")
@@ -400,6 +426,7 @@ nsfg_read <- function(pair, env) {
   ev <- nsfg_evidence(nsfg_text(setup),
                       if (!is.null(do)) nsfg_text(do),
                       if (!is.null(dct)) nsfg_text(dct))
+  ev$dat <- dat
   ev$fw_warnings <- as.character(unlist(attr(fw, "warnings", exact = TRUE)))
   # Float storage is allowed only where the .dct reads the column as float.
   if (!is.null(dct)) floats <- intersect(floats, ev$floats) else floats <- character()
@@ -443,6 +470,7 @@ test_that("each NSFG file reads the same from its .dat and SAS setup as from its
     r <- nsfg_read(pair, env)
     if (is.null(r)) {
       lines <- c(lines, paste0("- ", pair$stem, ": not tested (files not found)"))
+      fail(paste0(pair$stem, ": files not found; name the pairs to test in NSFG_PAIRS"))
       next
     }
     tested <- tested + 1
@@ -572,11 +600,11 @@ nsfg_toy <- function() {
   d$outcome <- lab(c(1L, 2L, NA), c("LIVE BIRTH" = 1, "INDUCED ABORTION" = 2, "stillbirth" = 3), "Outcome")
   d$wgt <- nsfg_float32(fw$WGT)
   d$race <- lab(c(1L, 2L, 3L), c("ONE" = 1, "TWO" = 2, "THREE" = 3), "Race")
-  sas <- paste("PROC FORMAT; VALUE RACEF 1 = \"ONE\" 2 = \"TWO\" 3-5 = \"THREE OR MORE\";",
-               "VALUE OUTF 1 = \"LIVE BIRTH\" 2 = \"INDUCED ABORTION\" 3 = \"STILLBIRTH\";",
+  sas <- paste("PROC FORMAT; VALUE RACEF\n 1 = \"ONE\"\n 2 = \"TWO\"\n 3-5 = \"THREE OR MORE\";",
+               "VALUE OUTF\n 1 = \"LIVE BIRTH\"\n 2 = \"INDUCED ABORTION\"\n 3 = \"STILLBIRTH\";",
                "DATA x; INFILE 'x'; INPUT CASEID 1-5 PREGORDR 6 OUTCOME 7 RACE 8 WGT 9-17 TEXT $ 18-20;",
                "FORMAT RACE RACEF. OUTCOME OUTF.;", sep = "\n")
-  do <- "#delimit ;\nlabel define race 1 \"ONE\" 2 \"TWO\" 3 \"THREE\";\nlabel define outcome 1 \"LIVE BIRTH\" 2 \"INDUCED ABORTION\" 3 \"stillbirth\";\nlabel values race race;\nlabel values outcome outcome;\n"
+  do <- "#delimit ;\nlabel define race\n 1 \"ONE\"\n 2 \"TWO\"\n 3 \"THREE\";\nlabel define outcome\n 1 \"LIVE BIRTH\"\n 2 \"INDUCED ABORTION\"\n 3 \"stillbirth\";\nlabel values race race;\nlabel values outcome outcome;\n"
   dct <- "_column(9) float wgt %9f \"Weight\""
   list(fw = fw, dta = d, ev = nsfg_evidence(sas, do, dct), floats = "WGT")
 }
@@ -622,17 +650,45 @@ test_that("the comparison fails on each substantive difference", {
 })
 
 test_that("SAS data-step evidence explains only what the setup says", {
-  fw <- data.frame(INT_ID = 1:3, TEMP = c("0000", "12", "34"), REC_TYPE = 1L, H_AMT = c(0, 12, 34))
+  dat <- tempfile()
+  writeLines(c("00001 OOO0", "00002 12  ", "00003 34  "), dat)
+  fw <- data.frame(INT_ID = 1:3, TEMP = c("0000", "12", "34"), H_AMT = c(0, 12, 34))
   d <- data.frame(INT_ID = 1:3, TEMP = c("OOO0", "12", "34"))
-  sas <- "DATA x; INFILE 'x'; INPUT REC_TYPE 6 @; IF REC_TYPE > 4 THEN DELETE; ELSE INPUT INT_ID 1-5 TEMP $ 7-10;\nif int_id=1 then TEMP='0000';\nH_AMT=input(TEMP, 4.);\nRUN;"
+  sas <- "DATA x; INFILE 'x'; INPUT INT_ID 1-5 TEMP $ 7-10;\nif int_id=1 then TEMP='0000';\nH_AMT=input(TEMP, 4.);\nRUN;"
   ev <- nsfg_evidence(sas)
+  ev$dat <- dat
   res <- nsfg_compare(fw, d, "INT_ID", ev, dta_from_sas = TRUE)
   expect_equal(res$problems, character())
-  expect_setequal(names(res$explained), c("SAS record-type field", "SAS data step derives it", "SAS data step corrects it"))
+  expect_setequal(names(res$explained), c("SAS data step derives it", "SAS data step corrects it"))
   d2 <- d; d2$TEMP[2] <- "13"
   expect_match(nsfg_compare(fw, d2, "INT_ID", ev, dta_from_sas = TRUE)$problems, "TEMP: values differ in 1 rows")
+  # the corrected row must hold the .dat's own text in the .dta
+  d3 <- d; d3$TEMP[1] <- "corrupted"
+  expect_match(nsfg_compare(fw, d3, "INT_ID", ev, dta_from_sas = TRUE)$problems, "TEMP: values differ in 1 rows")
+  # a column INPUT reads is not excused by a later assignment
+  ev2 <- nsfg_evidence(paste(sas, "\nTEMP=TEMP;"))
+  ev2$dat <- dat
+  d4 <- d; d4$TEMP <- NULL
+  expect_match(nsfg_compare(fw, d4, "INT_ID", ev2, dta_from_sas = TRUE)$problems, "TEMP: only in read_fixed_width")
+  # a record-type field read with INPUT ... @;
+  fw5 <- data.frame(REC_TYPE = 1L, INT_ID = 1:3)
+  ev5 <- nsfg_evidence("DATA x; INPUT REC_TYPE 6 @; IF REC_TYPE > 4 THEN DELETE; ELSE INPUT INT_ID 1-5;")
+  expect_equal(nsfg_compare(fw5, data.frame(INT_ID = 1:3), "INT_ID", ev5, dta_from_sas = TRUE)$explained,
+               list("SAS record-type field" = "REC_TYPE"))
   # not when the .dta comes from CDC's Stata programs
-  expect_true(length(nsfg_compare(fw, d, "INT_ID", ev, dta_from_sas = FALSE)$problems) == 3)
+  expect_true(length(nsfg_compare(fw, d, "INT_ID", ev, dta_from_sas = FALSE)$problems) == 2)
+})
+
+test_that("names that differ only in case fail", {
+  fw <- data.frame(ID = 1:2, X = 1:2)
+  d <- data.frame(id = 1:2, x = 1:2, X = 3:4)
+  expect_match(nsfg_compare(fw, d, "ID")$problems, "read_dta has names that differ only in case: X", all = FALSE)
+})
+
+test_that("evidence entries are whole lines, and the last one for a code counts", {
+  expect_false(nsfg_block_says("\n 1 = \"text 99 'wrong' 100 'still'\"", "99", "wrong", sas = TRUE))
+  expect_true(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "new", sas = FALSE))
+  expect_false(nsfg_block_says("\n 1 \"old\"\n 1 \"new\"", "1", "old", sas = FALSE))
 })
 
 test_that("a malformed SAS label is allowed only where read_fixed_width warned about it", {
@@ -654,6 +710,11 @@ test_that("a malformed SAS label is allowed only where read_fixed_width warned a
   res <- nsfg_compare(fw, d, "ID", ev)
   expect_equal(res$problems, character())
   expect_setequal(res$explained[["malformed SAS label, which read_fixed_width warned about"]], c("M 20", "M 21"))
+  # The fixed-width side must be exactly what the warning explains.
+  fw2 <- fw; attr(fw2$M, "labels") <- stats::setNames(c(1, 20), c("PILL", "MORNING"))
+  expect_match(nsfg_compare(fw2, d, "ID", ev)$problems, "M: label of 20 differs")
+  fw3 <- fw; attr(fw3$M, "labels") <- stats::setNames(c(1, 20, 21), c("PILL", "", "INVENTED"))
+  expect_match(nsfg_compare(fw3, d, "ID", ev)$problems, "M: label of 21 differs")
   # The .dta side must still match the .do.
   d2 <- d
   attr(d2$M, "labels") <- stats::setNames(c(1, 20, 21), c("PILL", "\"MORNING AFTER\" PILLS", "OTHERS"))
