@@ -23,8 +23,8 @@ read_fixed_width(
 \item{setup}{Path to the SAS setup file, or several paths read in order
 as one setup, such as CDC's 2002 files
 \code{c("2002FemPregInput.sas", "2002FemPregVarLabel.sas", "2002FemPregValueLabel.sas")}. A statement may not run from one file
-into the next. With several, errors and warnings name a file by its
-place in \code{setup} (\code{"file 2 line 8"}).}
+into the next. With several, a message that names a line names its
+file by its place in \code{setup} (\code{"file 2 line 8"}).}
 
 \item{recodes}{What to do with the setup's missing-value recodes:
 \code{"setup"} applies them as written (a code recoded to \code{.} is \code{NA};
@@ -34,18 +34,30 @@ is missing: per variable, the codes recoded to \code{.} become tagged NAs
 code's label (\code{"(98) DK"}); \code{"none"} ignores them, so the codes stay
 numbers.}
 
-\item{col_select}{Columns to read: a character vector of names, or a
-tidyselect expression such as \code{tidyselect::all_of(names)}. All
-columns when \code{NULL}. Columns come back in the order selected. Only
-these are read, and only they are warned about.}
+\item{col_select}{Columns to return: a character vector of names, a
+bare name, or a tidyselect expression such as
+\code{tidyselect::all_of(names)}. All columns when \code{NULL}. Columns come
+back in the order selected. The reader scans only these columns
+(and the fields the setup's statements need), and warns about
+values that are not numbers only in them; the setup's own warnings
+and the check for short records still cover every column. A name the
+setup does not define is an error, unless it is given through
+\code{tidyselect::any_of()}. Columns keep the setup's names. Naming them
+in \code{col_select}, as in \code{c(new = B)}, does not rename them.}
 
-\item{skip}{Rows to skip at the start, after records are selected.}
+\item{skip}{The number of rows to leave out at the start, counted
+among the records the setup keeps: a number of 0 or more, rounded
+down.}
 
-\item{n_max}{The most rows to read; \code{Inf} for all.}
+\item{n_max}{The most rows to return, counted the same way: a number
+of 0 or more, rounded down, or \code{Inf} for all. \code{skip} and \code{n_max}
+limit the rows returned, not the scan. Every kept record is still
+read to choose column types and to warn about bad values.}
 
-\item{factors}{Whether columns with value labels become factors. A
-factor cannot hold the tagged NAs that \code{recodes = "tagged"} makes,
-so the default keeps the numbers.}
+\item{factors}{Whether to turn into a factor each column that has a
+value label on at least one code that is not missing. A factor
+cannot hold the tagged NAs that \code{recodes = "tagged"} makes, so the
+default keeps the numbers.}
 
 \item{warn_extended_missing}{Whether to warn when \code{factors = TRUE}
 turns tagged NAs into plain \code{NA}. The warning has class
@@ -59,8 +71,10 @@ out so that SAS users without CDC's format catalog can run the file
 as published; the value labels are still there, so this is \code{TRUE} by
 default. Only a comment that holds nothing but such a step or
 statement is read; one that mentions \verb{PROC FORMAT} in prose stays a
-comment. \code{FALSE} reads every comment as a comment, so those files
-have no value labels.}
+comment. \code{FALSE} reads no such comment as code, so those files have
+none of the setup's value labels (\code{recodes = "tagged"} still labels
+the letters it gives, by code). (\code{include_commented_recodes} decides on its own
+whether comments holding recodes are read.)}
 
 \item{include_commented_recodes}{Whether to also apply the
 missing-value recodes that the setup has commented out, such as
@@ -68,35 +82,18 @@ missing-value recodes that the setup has commented out, such as
 \code{commented_formats}, because these change values. (asciiSetupReader
 applies such rules by default; its \code{missing_values = "active"} leaves
 them out, as this default does.) \code{recodes} still says what a recode
-becomes, so with \code{recodes = "none"} this has no effect.
-
-A comment supplies recodes when it is a block comment (\verb{/* ... */})
-between statements or a comment statement (\verb{* ... ;}), in the DATA
-step after its \code{INPUT}, and every statement in it sets a variable to
-missing (\verb{IF ... THEN X = .;}). A comment that also holds anything
-else (prose, a starred line, \code{DO}, \code{ELSE}, other SAS) stays a
-comment, with a warning if it held such a rule, so an example or a
-rule inside a commented-out \code{DO} block is not run. A rule is read
-when it has the form the reader runs as a recode:
-\verb{IF X = a OR X = b ... THEN X = .} (or \code{.A} to \code{.Z}), on one numeric
-variable. Other rules (\code{IN} lists, ranges such as \code{X >= 97}, \code{AND}, a
-test of another variable, a string set to blank) are skipped with a
-warning. Read rules take their place in the setup's order, so under
-\code{recodes = "tagged"} their codes take letters among the live ones,
-which can change the letters of live codes. A code that a live recode
-of the same variable names keeps the live recode. A commented rule
-never makes a read fail: one that would break the order of the
-setup's statements, or need more letters than \code{.a} to \code{.z} under
-\code{"tagged"}, is skipped with a warning. With \code{recodes = "setup"}, a
-code recoded to \code{.} loses its value label; \code{"tagged"} keeps it, on
-the code's letter.}
+becomes, so with \code{recodes = "none"} this has no effect. Only a
+comment after the data step's \code{INPUT} that holds nothing but recodes
+is read, and a commented rule never makes a read fail; see
+\link{datparser_missing} for the rules.}
 }
 \value{
 A tibble. Numeric columns take the smallest type that holds
-their values: integers when every value is a whole number within
--2,147,483,647 to 2,147,483,620, doubles otherwise, and doubles when
-the rows read hold tagged NAs, so a column's type can depend on
-\code{skip} and \code{n_max}. String columns are character, a blank field
+their values: integers when every value, in every record the setup
+keeps, is a whole number within -2,147,483,647 to 2,147,483,620, and
+doubles otherwise. A column is also a double when the rows returned
+hold a tagged NA, so a column's type can depend on \code{skip} and
+\code{n_max}. String columns are character, a blank field
 \code{""}. Every missing value is \code{NA}; the setup's \code{.A} to \code{.Z} and the
 letters \code{recodes = "tagged"} gives are tagged NAs, as haven makes
 them (\code{haven::na_tag()} reads the letter).
@@ -118,7 +115,7 @@ Statements the reader does not run (other data-step code, ranges in
 \code{VALUE}) are skipped with one warning of class
 \code{datparser_fixed_width_warning} (and \code{datakit_fixed_width_warning},
 its class before datparser); the tibble's \code{warnings} attribute
-lists them all. A \code{LENGTH} statement for numbers, which sets only
+lists them all (\link{datparser_conditions}). A \code{LENGTH} statement for numbers, which sets only
 how SAS stores them, is skipped without one. A variable label with
 stray quotes inside it, such as
 \verb{X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"} in CDC's
@@ -127,7 +124,11 @@ last, without a warning. A value label with stray quotes, such as
 \verb{2 = ""DAY AFTER" PILL"}, as in one of CDC's 2002 setups (the opening
 inner quote doubled, the closing one not), is read from its first
 quote to the last on its line, with a warning, when the rest of
-that line has no \code{=}; the next value keeps its own label.
+that line has no \code{=} and ends with a quoted string; the next value
+keeps its own label.
+
+Large files are read on several threads; see the "Speed and memory"
+section of \link{datparser} for \code{DTA_THREADS}.
 }
 \description{
 Reads fixed-width ASCII data, such as the National Survey of Family
@@ -149,7 +150,29 @@ writeLines(c(
   "FORMAT KIDS kidsf.;"
 ), file.path(dir, "survey.sas"))
 writeLines(c("001 2", "00298", "00399", "004 0"), file.path(dir, "survey.dat"))
-df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
-                       recodes = "tagged")
+df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"))
+df
+attr(df$KIDS, "label")
 attr(df$KIDS, "labels")
+
+# Keep why each value is missing: 98 and 99 become tagged NAs .a and .b.
+tagged <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+                           recodes = "tagged")
+attr(tagged$KIDS, "labels")
+
+# Value labels as factor levels.
+read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+                 factors = TRUE)$KIDS
+
+# Only some columns.
+read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+                 col_select = KIDS)
+}
+\seealso{
+\link{datparser_setup} for the SAS statements the reader runs, skips and
+stops at; \link{datparser_missing} for \code{recodes}, tagged NAs and commented
+recodes; \link{datparser_conditions} for warnings and errors;
+\link{datparser_nsfg} for reading CDC's NSFG files. \code{\link[haven:na_tag]{haven::na_tag()}}
+reads a tagged NA's letter, and \code{\link[haven:labelled]{haven::labelled()}} gives a column
+haven's class.
 }

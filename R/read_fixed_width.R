@@ -13,8 +13,8 @@
 #'   as one setup, such as CDC's 2002 files
 #'   `c("2002FemPregInput.sas", "2002FemPregVarLabel.sas",
 #'   "2002FemPregValueLabel.sas")`. A statement may not run from one file
-#'   into the next. With several, errors and warnings name a file by its
-#'   place in `setup` (`"file 2 line 8"`).
+#'   into the next. With several, a message that names a line names its
+#'   file by its place in `setup` (`"file 2 line 8"`).
 #' @param recodes What to do with the setup's missing-value recodes:
 #'   `"setup"` applies them as written (a code recoded to `.` is `NA`;
 #'   one recoded to `.A` is a tagged NA); `"tagged"` keeps why each value
@@ -22,15 +22,27 @@
 #'   `.a`, `.b`, ... in the order the setup names them, each with its
 #'   code's label (`"(98) DK"`); `"none"` ignores them, so the codes stay
 #'   numbers.
-#' @param col_select Columns to read: a character vector of names, or a
-#'   tidyselect expression such as `tidyselect::all_of(names)`. All
-#'   columns when `NULL`. Columns come back in the order selected. Only
-#'   these are read, and only they are warned about.
-#' @param skip Rows to skip at the start, after records are selected.
-#' @param n_max The most rows to read; `Inf` for all.
-#' @param factors Whether columns with value labels become factors. A
-#'   factor cannot hold the tagged NAs that `recodes = "tagged"` makes,
-#'   so the default keeps the numbers.
+#' @param col_select Columns to return: a character vector of names, a
+#'   bare name, or a tidyselect expression such as
+#'   `tidyselect::all_of(names)`. All columns when `NULL`. Columns come
+#'   back in the order selected. The reader scans only these columns
+#'   (and the fields the setup's statements need), and warns about
+#'   values that are not numbers only in them; the setup's own warnings
+#'   and the check for short records still cover every column. A name the
+#'   setup does not define is an error, unless it is given through
+#'   `tidyselect::any_of()`. Columns keep the setup's names. Naming them
+#'   in `col_select`, as in `c(new = B)`, does not rename them.
+#' @param skip The number of rows to leave out at the start, counted
+#'   among the records the setup keeps: a number of 0 or more, rounded
+#'   down.
+#' @param n_max The most rows to return, counted the same way: a number
+#'   of 0 or more, rounded down, or `Inf` for all. `skip` and `n_max`
+#'   limit the rows returned, not the scan. Every kept record is still
+#'   read to choose column types and to warn about bad values.
+#' @param factors Whether to turn into a factor each column that has a
+#'   value label on at least one code that is not missing. A factor
+#'   cannot hold the tagged NAs that `recodes = "tagged"` makes, so the
+#'   default keeps the numbers.
 #' @param warn_extended_missing Whether to warn when `factors = TRUE`
 #'   turns tagged NAs into plain `NA`. The warning has class
 #'   `datparser_extended_missing` (and `dtaparser_extended_missing`, as
@@ -42,41 +54,26 @@
 #'   as published; the value labels are still there, so this is `TRUE` by
 #'   default. Only a comment that holds nothing but such a step or
 #'   statement is read; one that mentions `PROC FORMAT` in prose stays a
-#'   comment. `FALSE` reads every comment as a comment, so those files
-#'   have no value labels.
+#'   comment. `FALSE` reads no such comment as code, so those files have
+#'   none of the setup's value labels (`recodes = "tagged"` still labels
+#'   the letters it gives, by code). (`include_commented_recodes` decides on its own
+#'   whether comments holding recodes are read.)
 #' @param include_commented_recodes Whether to also apply the
 #'   missing-value recodes that the setup has commented out, such as
 #'   `/* IF (X = 9) THEN X = .; */`. `FALSE` by default, unlike
 #'   `commented_formats`, because these change values. (asciiSetupReader
 #'   applies such rules by default; its `missing_values = "active"` leaves
 #'   them out, as this default does.) `recodes` still says what a recode
-#'   becomes, so with `recodes = "none"` this has no effect.
-#'
-#'   A comment supplies recodes when it is a block comment (`/* ... */`)
-#'   between statements or a comment statement (`* ... ;`), in the DATA
-#'   step after its `INPUT`, and every statement in it sets a variable to
-#'   missing (`IF ... THEN X = .;`). A comment that also holds anything
-#'   else (prose, a starred line, `DO`, `ELSE`, other SAS) stays a
-#'   comment, with a warning if it held such a rule, so an example or a
-#'   rule inside a commented-out `DO` block is not run. A rule is read
-#'   when it has the form the reader runs as a recode:
-#'   `IF X = a OR X = b ... THEN X = .` (or `.A` to `.Z`), on one numeric
-#'   variable. Other rules (`IN` lists, ranges such as `X >= 97`, `AND`, a
-#'   test of another variable, a string set to blank) are skipped with a
-#'   warning. Read rules take their place in the setup's order, so under
-#'   `recodes = "tagged"` their codes take letters among the live ones,
-#'   which can change the letters of live codes. A code that a live recode
-#'   of the same variable names keeps the live recode. A commented rule
-#'   never makes a read fail: one that would break the order of the
-#'   setup's statements, or need more letters than `.a` to `.z` under
-#'   `"tagged"`, is skipped with a warning. With `recodes = "setup"`, a
-#'   code recoded to `.` loses its value label; `"tagged"` keeps it, on
-#'   the code's letter.
+#'   becomes, so with `recodes = "none"` this has no effect. Only a
+#'   comment after the data step's `INPUT` that holds nothing but recodes
+#'   is read, and a commented rule never makes a read fail; see
+#'   [datparser_missing] for the rules.
 #' @return A tibble. Numeric columns take the smallest type that holds
-#'   their values: integers when every value is a whole number within
-#'   -2,147,483,647 to 2,147,483,620, doubles otherwise, and doubles when
-#'   the rows read hold tagged NAs, so a column's type can depend on
-#'   `skip` and `n_max`. String columns are character, a blank field
+#'   their values: integers when every value, in every record the setup
+#'   keeps, is a whole number within -2,147,483,647 to 2,147,483,620, and
+#'   doubles otherwise. A column is also a double when the rows returned
+#'   hold a tagged NA, so a column's type can depend on `skip` and
+#'   `n_max`. String columns are character, a blank field
 #'   `""`. Every missing value is `NA`; the setup's `.A` to `.Z` and the
 #'   letters `recodes = "tagged"` gives are tagged NAs, as haven makes
 #'   them (`haven::na_tag()` reads the letter).
@@ -98,7 +95,7 @@
 #'   `VALUE`) are skipped with one warning of class
 #'   `datparser_fixed_width_warning` (and `datakit_fixed_width_warning`,
 #'   its class before datparser); the tibble's `warnings` attribute
-#'   lists them all. A `LENGTH` statement for numbers, which sets only
+#'   lists them all ([datparser_conditions]). A `LENGTH` statement for numbers, which sets only
 #'   how SAS stores them, is skipped without one. A variable label with
 #'   stray quotes inside it, such as
 #'   `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"` in CDC's
@@ -107,7 +104,18 @@
 #'   `2 = ""DAY AFTER" PILL"`, as in one of CDC's 2002 setups (the opening
 #'   inner quote doubled, the closing one not), is read from its first
 #'   quote to the last on its line, with a warning, when the rest of
-#'   that line has no `=`; the next value keeps its own label.
+#'   that line has no `=` and ends with a quoted string; the next value
+#'   keeps its own label.
+#'
+#'   Large files are read on several threads; see the "Speed and memory"
+#'   section of [datparser] for `DTA_THREADS`.
+#' @seealso
+#' [datparser_setup] for the SAS statements the reader runs, skips and
+#' stops at; [datparser_missing] for `recodes`, tagged NAs and commented
+#' recodes; [datparser_conditions] for warnings and errors;
+#' [datparser_nsfg] for reading CDC's NSFG files. [haven::na_tag()]
+#' reads a tagged NA's letter, and [haven::labelled()] gives a column
+#' haven's class.
 #' @examples
 #' dir <- tempfile()
 #' dir.create(dir)
@@ -119,9 +127,23 @@
 #'   "FORMAT KIDS kidsf.;"
 #' ), file.path(dir, "survey.sas"))
 #' writeLines(c("001 2", "00298", "00399", "004 0"), file.path(dir, "survey.dat"))
-#' df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
-#'                        recodes = "tagged")
+#' df <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"))
+#' df
+#' attr(df$KIDS, "label")
 #' attr(df$KIDS, "labels")
+#'
+#' # Keep why each value is missing: 98 and 99 become tagged NAs .a and .b.
+#' tagged <- read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+#'                            recodes = "tagged")
+#' attr(tagged$KIDS, "labels")
+#'
+#' # Value labels as factor levels.
+#' read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+#'                  factors = TRUE)$KIDS
+#'
+#' # Only some columns.
+#' read_fixed_width(file.path(dir, "survey.dat"), file.path(dir, "survey.sas"),
+#'                  col_select = KIDS)
 #' @export
 read_fixed_width <- function(file, setup, recodes = c("setup", "tagged", "none"), col_select = NULL,
                              skip = 0, n_max = Inf, factors = FALSE,
