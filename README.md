@@ -161,6 +161,51 @@ attr(read_fixed_width("survey.dat", "commented.sas", recodes = "none",
 # NULL
 ```
 
+## Commented-out recodes
+
+Some setups leave their missing-value recodes for the user to turn on,
+in a comment:
+
+```sas
+* USER-DEFINED MISSING VALUES RECODE TO SAS SYSMIS;
+/*
+IF (KIDS = 98 OR KIDS = 99) THEN KIDS = .;
+*/
+```
+
+By default these stay comments, so the codes stay numbers.
+`include_commented_recodes = TRUE` applies them as if they were code,
+and `recodes` still decides what they become (`NA`, a tagged NA, or,
+with `"none"`, nothing changes). asciiSetupReader applies such rules by
+default; its `missing_values = "active"` leaves them out, as this
+package's default does.
+
+```r
+writeLines(c(
+  "DATA;", "INPUT ID 1-3 KIDS 4-5;",
+  "/*", "IF (KIDS = 98 OR KIDS = 99) THEN KIDS = .;", "*/"
+), "commented-recodes.sas")
+read_fixed_width("survey.dat", "commented-recodes.sas")$KIDS          # 2 98 99 0
+read_fixed_width("survey.dat", "commented-recodes.sas",
+                 include_commented_recodes = TRUE)$KIDS               # 2 NA NA 0
+```
+
+A comment supplies recodes only if it is a block comment between
+statements or a `* ... ;` comment statement, comes after the DATA
+step's `INPUT`, and holds nothing but rules that set a variable to
+missing. A comment that also holds prose, a starred line, `DO`,
+`ELSE` or other SAS stays a comment, with a warning if it held such a
+rule, so an example or a rule inside a commented-out `DO` block never
+runs. Of those rules, the ones of the form
+`IF X = a OR X = b THEN X = .` (or `.A` to `.Z`) are read. Others (`IN`
+lists, ranges such as `X >= 97`, tests of another variable, strings set
+to blank) are skipped with a warning. A live recode of the same code
+wins over a commented one. A commented rule that the setup's order of
+statements, or (under `"tagged"`) the letters `.a` to `.z`, cannot take
+is skipped with a warning, so asking for commented recodes never makes
+a read fail. Under `"tagged"`, commented codes take letters in setup
+order among the live ones, so a live code's letter can change.
+
 ## Other options and warnings
 
 `col_select` takes column names or a tidyselect expression. Only the

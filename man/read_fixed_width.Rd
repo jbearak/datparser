@@ -13,7 +13,8 @@ read_fixed_width(
   n_max = Inf,
   factors = FALSE,
   warn_extended_missing = TRUE,
-  commented_formats = TRUE
+  commented_formats = TRUE,
+  include_commented_recodes = FALSE
 )
 }
 \arguments{
@@ -60,6 +61,35 @@ default. Only a comment that holds nothing but such a step or
 statement is read; one that mentions \verb{PROC FORMAT} in prose stays a
 comment. \code{FALSE} reads every comment as a comment, so those files
 have no value labels.}
+
+\item{include_commented_recodes}{Whether to also apply the
+missing-value recodes that the setup has commented out, such as
+\verb{/* IF (X = 9) THEN X = .; */}. \code{FALSE} by default, unlike
+\code{commented_formats}, because these change values. (asciiSetupReader
+applies such rules by default; its \code{missing_values = "active"} leaves
+them out, as this default does.) \code{recodes} still says what a recode
+becomes, so with \code{recodes = "none"} this has no effect.
+
+A comment supplies recodes when it is a block comment (\verb{/* ... */})
+between statements or a comment statement (\verb{* ... ;}), in the DATA
+step after its \code{INPUT}, and every statement in it sets a variable to
+missing (\verb{IF ... THEN X = .;}). A comment that also holds anything
+else (prose, a starred line, \code{DO}, \code{ELSE}, other SAS) stays a
+comment, with a warning if it held such a rule, so an example or a
+rule inside a commented-out \code{DO} block is not run. A rule is read
+when it has the form the reader runs as a recode:
+\verb{IF X = a OR X = b ... THEN X = .} (or \code{.A} to \code{.Z}), on one numeric
+variable. Other rules (\code{IN} lists, ranges such as \code{X >= 97}, \code{AND}, a
+test of another variable, a string set to blank) are skipped with a
+warning. Read rules take their place in the setup's order, so under
+\code{recodes = "tagged"} their codes take letters among the live ones,
+which can change the letters of live codes. A code that a live recode
+of the same variable names keeps the live recode. A commented rule
+never makes a read fail: one that would break the order of the
+setup's statements, or need more letters than \code{.a} to \code{.z} under
+\code{"tagged"}, is skipped with a warning. With \code{recodes = "setup"}, a
+code recoded to \code{.} loses its value label; \code{"tagged"} keeps it, on
+the code's letter.}
 }
 \value{
 A tibble. Numeric columns take the smallest type that holds
