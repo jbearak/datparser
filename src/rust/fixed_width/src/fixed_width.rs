@@ -522,7 +522,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 line += (b[i] == b'\n') as usize;
                 i += 1;
             }
-            if commented_recodes && i < b.len() {
+            if commented_recodes && close.is_none() && i < b.len() {
                 out.push(Item::Comment(comment_unit(src, first.0 + 1, i, file, first.1)));
             }
             i += 1;
@@ -932,6 +932,7 @@ fn parse_setup(
             }
             "ELSE" if was_after_delete && st.toks.get(1).is_some_and(|t| t.is_word("INPUT")) => {
                 parse_input(st, &st.toks[2..], &mut layout, &mut duplicates)?;
+                step_input = true;
             }
             "LABEL" => parse_label(st, st.src(texts), &layout, &mut labels)?,
             "FORMAT" => parse_format(st, &mut formats)?,
@@ -1049,7 +1050,8 @@ fn commented_recode(st: &Statement, layout: &Layout) -> std::result::Result<Assi
     let var = &layout.vars[target];
     let missing = match value {
         Tok::Missing(c) if !var.is_str => *c,
-        _ => return Err(format!("{} is a string; only numbers are recoded", var.name)),
+        _ if var.is_str => return Err(format!("{} is a string; only numbers are recoded", var.name)),
+        _ => return Err(format!("it sets the number {} to text", var.name)),
     };
     let mut p = CondParser { t: &t[1..then], i: 0, layout, unknown: None };
     let cond = match p.or() {
@@ -1092,8 +1094,9 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
     }
     let mut named: Vec<Vec<f64>> = vec![Vec::new(); layout.vars.len()];
     for a in layout.assigns.iter().filter(|a| a.comment.is_none()) {
-        if matches!(a.value, Const::Missing(_)) {
-            a.cond.recode_codes(a.target, &mut named[a.target]);
+        let mut codes = Vec::new();
+        if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
+            named[a.target].extend(codes);
         }
     }
     for i in 0..keep.len() {
@@ -1738,7 +1741,8 @@ impl Program {
             // recode is kept only if the variable's letters still suffice
             // with it. Its codes take their place in setup order.
             let letters_free = |w: &HashSet<u8>| (2..=missing::LAST).filter(|c| !w.contains(c)).count();
-            let fits = (0..n).all(|k| order[k].len() <= letters_free(&written[k]));
+            let commented = layout.assigns.iter().any(|a| a.comment.is_some());
+            let fits = commented && (0..n).all(|k| order[k].len() <= letters_free(&written[k]));
             let mut keep: Vec<bool> = vec![true; layout.assigns.len()];
             if fits {
                 for (i, a) in layout.assigns.iter().enumerate().filter(|(_, a)| a.comment.is_some()) {

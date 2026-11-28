@@ -1159,3 +1159,25 @@ fn commented_formats_and_recodes_are_independent() {
     assert_eq!(g.set_of, [""]);
     assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
 }
+
+#[test]
+fn review_cases_for_commented_recodes() {
+    let data = "911\n";
+    // A live rule that is not a recode (it has a range) does not count as
+    // naming 91, so the commented .A recode of 91 stands.
+    let (x, _) = x_with("/* IF X = 91 THEN X = .A; */\nIF X = 91 OR X > 95 THEN X = .;", data);
+    assert_eq!(x, [Err(2)]);
+    // A starred rule inside a block of formats read as code stays a
+    // comment.
+    let setup = "PROC FORMAT; VALUE xf 91='Refused';\nRUN;\nDATA;\nINPUT X 1-2 Y 3;\n/*\n* IF X = 91 THEN X = .;\nFORMAT X xf.;\n*/\n";
+    let g = read_commented(setup, data, Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(91.0)]);
+    assert_eq!(g.value_labels("X"), [("91".into(), "Refused".into())]);
+    // In a second DATA step, ELSE INPUT counts as the step's INPUT.
+    let setup = "DATA one;\nINPUT T 1;\nRUN;\nDATA two;\nIF T < 1 THEN DELETE;\nELSE INPUT X 2-3;\n/* IF X = 91 THEN X = .; */\n";
+    let g = read_commented(setup, "191\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(missing::SYSTEM)]);
+    // A blank for a number has its own reason.
+    let (_, w) = x_with("/* IF X = 91 THEN X = ''; */", data);
+    assert_eq!(w, ["skipped commented line 3: IF X = 91 THEN X = ''; (it sets the number X to text)"]);
+}
