@@ -745,6 +745,9 @@ FORMAT M mf.;\r
         let g = read(&format!("PROC FORMAT; VALUE mf {bad}; DATA; INPUT M 1; FORMAT M mf.;"), "1\n", Recodes::None);
         assert!(g.kinds().iter().all(|k| *k == WarningKind::SkippedValueLabel), "{bad}: {:?}", g.warnings);
     }
+    // Read past its stray quotes but skipped for its key: one warning.
+    let g = read("PROC FORMAT; VALUE mf OTHER = \"\"A\" B\"; DATA; INPUT M 1; FORMAT M mf.;", "1\n", Recodes::None);
+    assert_eq!(g.kinds(), [WarningKind::SkippedValueLabel]);
 }
 
 #[test]

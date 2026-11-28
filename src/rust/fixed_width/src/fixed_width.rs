@@ -827,19 +827,14 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
     while i < t.len() {
         let eq = (i..t.len()).find(|&j| t[j].is_sym("=")).ok_or_else(|| st.error(&format!("VALUE {name}: a value has no label")))?;
         let key = &t[i..eq];
+        // Where a label read past stray quotes is, to warn if it is kept.
+        let mut stray: Option<Loc> = None;
         let text = match t.get(eq + 1) {
             Some(Tok::Str(s)) => match stray_value_quotes(st, eq + 1, src) {
                 Some(last) => {
-                    let text = src[st.spans[eq + 1].start + 1..st.spans[last].end - 1].to_string();
-                    let shown: Vec<String> = key.iter().map(Tok::show).collect();
-                    let loc = Loc { file: st.loc.file, line: st.spans[eq + 1].line };
-                    warn(
-                        warnings,
-                        WarningKind::ValueLabelQuotes,
-                        format!("{loc}: VALUE {name}: the label of {} has stray quotes; read to the line's last quote: {text}", shown.join("")),
-                    );
+                    stray = Some(Loc { file: st.loc.file, line: st.spans[eq + 1].line });
                     i = last + 1;
-                    text
+                    src[st.spans[eq + 1].start + 1..st.spans[last].end - 1].to_string()
                 }
                 None => {
                     i = eq + 2;
@@ -856,6 +851,14 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         };
         match entry {
             Some(mut e) => {
+                if let Some(loc) = stray {
+                    let shown: Vec<String> = key.iter().map(Tok::show).collect();
+                    warn(
+                        warnings,
+                        WarningKind::ValueLabelQuotes,
+                        format!("{loc}: VALUE {name}: the label of {} has stray quotes; read to the line's last quote: {text}", shown.join("")),
+                    );
+                }
                 e.text = text;
                 let same = |l: &ValueLabel| l.missing == e.missing && (l.missing != 0 || l.value == e.value);
                 labels.retain(|l| !same(l));
