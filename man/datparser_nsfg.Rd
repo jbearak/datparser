@@ -97,8 +97,8 @@ CDC's user guide and codebook for each cycle, on the NSFG pages of
 CDC's site, give the number of respondents and pregnancies and each
 variable's frequencies.
 
-Many reads warn: \code{VALUE} ranges such as \code{1-5 = '...'} are skipped, so
-those codes have no label. A warning that many records are short, or
+Many reads warn, because \code{VALUE} ranges such as \code{1-5 = '...'} are
+skipped and those codes get no label. A warning that many records are short, or
 that many values are not numbers, is a reason to check that the setup
 and data file are a pair (table above) and to look at the fields
 named.

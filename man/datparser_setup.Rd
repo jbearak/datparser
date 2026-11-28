@@ -41,7 +41,7 @@ step or a \code{FORMAT} statement is read as code (see \code{commented_formats}
 in \code{\link[=read_fixed_width]{read_fixed_width()}}) and, if you ask, comments holding only
 missing-value recodes are too (\link{datparser_missing}).
 
-A setup may be split across files: give \code{setup} their paths in order.
+A setup may be split across files. Give \code{setup} their paths in order.
 }
 
 \section{What it skips with a warning}{
@@ -91,7 +91,7 @@ file whose size is not a whole number of such records;
 \item uses \code{INPUT()} on a numeric variable, or to make a variable \code{INPUT}
 already defines;
 \item runs statements in an order whose result the reader cannot give.
-The reader runs each variable's statements in setup order, so: a
+The reader runs each variable's statements in setup order, so a
 condition may not read a variable that an earlier statement
 assigned (its own target aside) or that \code{INPUT()} made; a variable
 that \code{INPUT()} reads may not be assigned after it; and an

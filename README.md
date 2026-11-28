@@ -322,7 +322,7 @@ input), a setup with no `INPUT`, a name read both as a string and as a
 number, a quoted string that is not closed, `RECFM=F` or `FB` without
 a positive `LRECL`, a data file that is not whole records of that
 length, or a
-data-step order the reader cannot run in setup order: for example, a
+data-step order the reader cannot run in setup order, such as a
 condition that reads a variable an earlier statement assigned.
 `?datparser_setup` lists them all.
 
@@ -405,7 +405,7 @@ The reader holds in memory the whole data file, an index of its records
 (24 bytes each), the text of every kept record for each string column
 selected, and the columns it returns. `col_select` cuts both the scan
 and the columns returned. `skip` and `n_max` cut only the columns
-returned: every kept record is still scanned. Peak memory above R's own
+returned. Every kept record is still scanned. Peak memory above R's own
 use, from the same script:
 
 | Read | Long | Wide |
@@ -414,7 +414,7 @@ use, from the same script:
 | `n_max = 0` | 147 MB | 89 MB |
 | 5 columns | 133 MB | 87 MB |
 
-Large files are read on several threads: by default at most three (on
+Large files are read on several threads, by default at most three (on
 x86, half the processor count, up to three). Small reads use one. The
 environment variable `DTA_THREADS`, named for dta-parser, where the
 reader began, sets the most it may use, up to the processor count;
@@ -456,7 +456,7 @@ repository, and nothing made from them may be committed to it.
 
 - **Many values are `NA`, or a warning says many records are shorter
   than a column.** The data file may not be the one the setup
-  describes: check the pair against the table in `?datparser_nsfg`, and
+  describes. Check the pair against the table in `?datparser_nsfg`, and
   for 1976 and 1982 that you used the setup for the record type you
   want. The warning gives only a count and a column;
   `readLines(file, n = 5)` shows the first lines, or
@@ -475,7 +475,7 @@ repository, and nothing made from them may be committed to it.
   text share one. `haven::as_factor(x)` on the plain column ignores
   the labels.
 - **Values became missing that should not have.** Look for `DO` in the
-  warnings: the statements inside a `DO` block run on every record.
+  warnings. The statements inside a `DO` block run on every record.
 - **`attr(x, "label")` returns codes.** Without `exact = TRUE`, `attr()`
   matches `"labels"` when a column has value labels but no variable
   label. Use `attr(x, "label", exact = TRUE)`.
@@ -522,7 +522,7 @@ roughly correspond:
 | `missing_values = "none"` | `recodes = "none"` (other `IF` statements still run) |
 | `use_clean_names = TRUE` (default) | no equivalent: names stay the setup's, labels go in `attr(x, "label")` |
 
-One difference: for a code the setup both labels and recodes to `.`,
+They differ in one case. For a code the setup both labels and recodes to `.`,
 such as `99 = 'Unknown'`, asciiSetupReader 3.0.0 returned the label
 text `"Unknown"`, where datparser gives `NA`. To keep the label in a
 factor, read with `recodes = "none", factors = TRUE`; to keep it on a

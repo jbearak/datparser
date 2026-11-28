@@ -71,7 +71,7 @@ read. Also:
 \item \code{recodes = "tagged"} stops when a variable recodes more distinct
 codes to \code{.} than it has letters \code{.a} to \code{.z} free;
 \item a \code{col_select} naming a column the setup does not define gives
-tidyselect's error: of class \code{vctrs_error_subscript_oob} for a bare
+tidyselect's error, of class \code{vctrs_error_subscript_oob} for a bare
 name, and through \code{tidyselect::all_of()} an \code{rlang_error} whose
 parent has that class;
 \item a missing file gives an error that names it, and an argument of

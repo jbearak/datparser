@@ -30,14 +30,14 @@
 #'   values that are not numbers only in them; the setup's own warnings
 #'   and the check for short records still cover every column. A name the
 #'   setup does not define is an error, unless it is given through
-#'   `tidyselect::any_of()`. Columns keep the setup's names: naming them
+#'   `tidyselect::any_of()`. Columns keep the setup's names. Naming them
 #'   in `col_select`, as in `c(new = B)`, does not rename them.
 #' @param skip The number of rows to leave out at the start, counted
 #'   among the records the setup keeps: a number of 0 or more, rounded
 #'   down.
 #' @param n_max The most rows to return, counted the same way: a number
 #'   of 0 or more, rounded down, or `Inf` for all. `skip` and `n_max`
-#'   limit the rows returned, not the scan: every kept record is still
+#'   limit the rows returned, not the scan. Every kept record is still
 #'   read to choose column types and to warn about bad values.
 #' @param factors Whether to turn into a factor each column that has a
 #'   value label on at least one code that is not missing. A factor

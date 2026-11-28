@@ -42,7 +42,7 @@ back in the order selected. The reader scans only these columns
 values that are not numbers only in them; the setup's own warnings
 and the check for short records still cover every column. A name the
 setup does not define is an error, unless it is given through
-\code{tidyselect::any_of()}. Columns keep the setup's names: naming them
+\code{tidyselect::any_of()}. Columns keep the setup's names. Naming them
 in \code{col_select}, as in \code{c(new = B)}, does not rename them.}
 
 \item{skip}{The number of rows to leave out at the start, counted
@@ -51,7 +51,7 @@ down.}
 
 \item{n_max}{The most rows to return, counted the same way: a number
 of 0 or more, rounded down, or \code{Inf} for all. \code{skip} and \code{n_max}
-limit the rows returned, not the scan: every kept record is still
+limit the rows returned, not the scan. Every kept record is still
 read to choose column types and to warn about bad values.}
 
 \item{factors}{Whether to turn into a factor each column that has a

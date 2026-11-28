@@ -18,7 +18,7 @@
 #' attr(df$KIDS, "labels")                 # value labels: codes named by their text
 #' attr(df, "warnings")                    # what the reader skipped, or NULL
 #' ```
-#' Write `exact = TRUE` when asking for `"label"`: without it, `attr()`
+#' Write `exact = TRUE` when asking for `"label"`. Without it, `attr()`
 #' returns the `"labels"` attribute for a column that has value labels
 #' but no variable label.
 #'
@@ -84,11 +84,11 @@
 #' records (24 bytes each), the text of every kept record for each string
 #' column selected, and the columns it returns. `col_select` cuts both
 #' the scan and the columns. `skip` and `n_max` cut only the columns
-#' returned: every kept record is still scanned. On the files above, a
+#' returned. Every kept record is still scanned. On the files above, a
 #' full read peaked at 288 MB and 255 MB above R's own use, `n_max = 0`
 #' at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 #'
-#' Large files are read on several threads: by default at most three (on
+#' Large files are read on several threads, by default at most three (on
 #' x86, half the processor count, up to three). Small reads use one. The
 #' environment variable `DTA_THREADS`, named for the dta-parser project
 #' the reader comes from, sets the most it may use, up to the processor

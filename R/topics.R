@@ -35,7 +35,7 @@
 #' in [read_fixed_width()]) and, if you ask, comments holding only
 #' missing-value recodes are too ([datparser_missing]).
 #'
-#' A setup may be split across files: give `setup` their paths in order.
+#' A setup may be split across files. Give `setup` their paths in order.
 #'
 #' @section What it skips with a warning:
 #' - Other procedures (`PROC SORT`, `PROC MEANS`, ...) and their
@@ -78,7 +78,7 @@
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`
 #'   already defines;
 #' - runs statements in an order whose result the reader cannot give.
-#'   The reader runs each variable's statements in setup order, so: a
+#'   The reader runs each variable's statements in setup order, so a
 #'   condition may not read a variable that an earlier statement
 #'   assigned (its own target aside) or that `INPUT()` made; a variable
 #'   that `INPUT()` reads may not be assigned after it; and an
@@ -155,7 +155,7 @@ NULL
 #' column and "Refused" in another.
 #'
 #' @section Tagged NAs:
-#' A tagged NA is haven's way of storing `.a` to `.z` in a double: it is
+#' A tagged NA is haven's way of storing `.a` to `.z` in a double. It is
 #' `NA` to R (`is.na()` is `TRUE`), and [haven::na_tag()] returns its
 #' letter. A column with a tagged NA in the rows returned is a double, so
 #' it can be a double in one read and an integer in another, depending on
@@ -175,7 +175,7 @@ NULL
 #' NAs, so they become plain `NA`, with a warning of class
 #' `datparser_extended_missing` unless `warn_extended_missing = FALSE`.
 #' A column whose labels are all on tagged NAs is not turned into a
-#' factor: it keeps its type and any tags in the rows returned. To have both, read with `factors = FALSE` and make the
+#' factor. It keeps its type and any tags in the rows returned. To have both, read with `factors = FALSE` and make the
 #' factor yourself, keeping the numeric column.
 #'
 #' @section Recodes the setup has commented out:
@@ -194,7 +194,7 @@ NULL
 #' stays a comment, with a warning if it held such a rule. Among those
 #' rules, only recodes (above) are read; others are skipped with a
 #' warning. A code that a live recode of the same variable names keeps
-#' the live recode. A commented rule never makes a read fail: one that
+#' the live recode. A commented rule never makes a read fail. One that
 #' the setup's order of statements, or the letters `.a` to `.z` under
 #' `"tagged"`, cannot take is skipped with a warning.
 #'
@@ -281,7 +281,7 @@ NULL
 #' - `recodes = "tagged"` stops when a variable recodes more distinct
 #'   codes to `.` than it has letters `.a` to `.z` free;
 #' - a `col_select` naming a column the setup does not define gives
-#'   tidyselect's error: of class `vctrs_error_subscript_oob` for a bare
+#'   tidyselect's error, of class `vctrs_error_subscript_oob` for a bare
 #'   name, and through `tidyselect::all_of()` an `rlang_error` whose
 #'   parent has that class;
 #' - a missing file gives an error that names it, and an argument of
@@ -399,8 +399,8 @@ NULL
 #' CDC's site, give the number of respondents and pregnancies and each
 #' variable's frequencies.
 #'
-#' Many reads warn: `VALUE` ranges such as `1-5 = '...'` are skipped, so
-#' those codes have no label. A warning that many records are short, or
+#' Many reads warn, because `VALUE` ranges such as `1-5 = '...'` are
+#' skipped and those codes get no label. A warning that many records are short, or
 #' that many values are not numbers, is a reason to check that the setup
 #' and data file are a pair (table above) and to look at the fields
 #' named.

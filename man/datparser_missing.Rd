@@ -50,7 +50,7 @@ column and "Refused" in another.
 
 \section{Tagged NAs}{
 
-A tagged NA is haven's way of storing \code{.a} to \code{.z} in a double: it is
+A tagged NA is haven's way of storing \code{.a} to \code{.z} in a double. It is
 \code{NA} to R (\code{is.na()} is \code{TRUE}), and \code{\link[haven:na_tag]{haven::na_tag()}} returns its
 letter. A column with a tagged NA in the rows returned is a double, so
 it can be a double in one read and an integer in another, depending on
@@ -70,7 +70,7 @@ code that is not missing becomes a factor. A factor cannot hold tagged
 NAs, so they become plain \code{NA}, with a warning of class
 \code{datparser_extended_missing} unless \code{warn_extended_missing = FALSE}.
 A column whose labels are all on tagged NAs is not turned into a
-factor: it keeps its type and any tags in the rows returned. To have both, read with \code{factors = FALSE} and make the
+factor. It keeps its type and any tags in the rows returned. To have both, read with \code{factors = FALSE} and make the
 factor yourself, keeping the numeric column.
 }
 
@@ -92,7 +92,7 @@ missing. A comment that also holds prose, \code{DO}, \code{ELSE} or other SAS
 stays a comment, with a warning if it held such a rule. Among those
 rules, only recodes (above) are read; others are skipped with a
 warning. A code that a live recode of the same variable names keeps
-the live recode. A commented rule never makes a read fail: one that
+the live recode. A commented rule never makes a read fail. One that
 the setup's order of statements, or the letters \code{.a} to \code{.z} under
 \code{"tagged"}, cannot take is skipped with a warning.
 }
