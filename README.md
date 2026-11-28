@@ -415,7 +415,7 @@ use, from the same script:
 | 5 columns | 133 MB | 87 MB |
 
 Large files are read on several threads, by default at most three (on
-x86, half the processor count, up to three). Small reads use one. The
+x86, half the processor count, up to three). Small scans use one. The
 environment variable `DTA_THREADS`, named for dta-parser, where the
 reader began, sets the most it may use, up to the processor count;
 `DTA_THREADS=1` uses one.
@@ -493,7 +493,7 @@ involved.
 
 | | datparser | asciiSetupReader | SAScii | readr `read_fwf()` |
 |---|---|---|---|---|
-| Columns from a SAS setup | yes | yes (also SPSS) | yes | no; you give positions |
+| Columns from a SAS setup | yes | yes (also SPSS) | yes | no; you give positions, or it guesses them |
 | Variable labels | `label` attribute | column names, by default | no | no |
 | Value labels | `labels` attribute, codes kept | replace the codes, by default | no | no |
 | Missing-value recodes | `NA`, tagged NA, or kept | `NA`, or kept | no | `na` strings |
@@ -522,7 +522,7 @@ roughly correspond:
 | `missing_values = "none"` | `recodes = "none"` (other `IF` statements still run) |
 | `use_clean_names = TRUE` (default) | no equivalent: names stay the setup's, labels go in `attr(x, "label")` |
 
-They differ in one case. For a code the setup both labels and recodes to `.`,
+For a code the setup both labels and recodes to `.`,
 such as `99 = 'Unknown'`, asciiSetupReader 3.0.0 returned the label
 text `"Unknown"`, where datparser gives `NA`. To keep the label in a
 factor, read with `recodes = "none", factors = TRUE`; to keep it on a

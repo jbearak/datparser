@@ -65,7 +65,8 @@ as one \verb{IF A = 1 AND B = 9 THEN B = .;}. That form is not a recode
 (it tests two variables), so it runs under every \code{recodes} mode and
 gives a plain \code{NA}, never a tagged one.
 \item Assignments other than \code{X = INPUT(S, w.)}, such as \code{X = Y * 2}.
-\item \code{LABEL}, \code{FORMAT} or \code{IF} naming a variable that no \code{INPUT} defines.
+\item \code{LABEL}, \code{FORMAT} or \code{IF} naming a variable that neither \code{INPUT} nor
+\code{X = INPUT(S, w.)} defines.
 \item Any other statement in the data step, such as \code{DROP}, \code{KEEP},
 \code{ARRAY} or \code{OUTPUT}.
 }
@@ -116,15 +117,15 @@ the part that is there.
 Columns and \code{INPUT()} widths count bytes, not characters. In a UTF-8
 file, a column boundary inside a multi-byte character gives a string
 column a replacement character (\code{U+FFFD}). A numeric field that is
-not a number is read as missing and counted in the warning before the
-setup's statements run, so an \code{IF} may still give the column a value.
+not a number is read as missing, and an \code{IF} may then give it a value;
+the warning counts the field either way.
 
 The setup and the data are each read as UTF-8 when the whole file is
 valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments
-in the setup compare and set the data's bytes, so non-ASCII text in
-them (\verb{IF S = 'é' ...}) works only when the data file is UTF-8: in a
-Windows-1252 file such a condition never holds, and such a value
-comes out garbled.
+in the setup use the UTF-8 bytes of their text against the data's own
+bytes. So in a Windows-1252 data file, \verb{IF S = 'é' ...} does not match
+a field holding \code{é}, and a non-ASCII value assigned to a string comes
+out garbled.
 }
 
 \seealso{

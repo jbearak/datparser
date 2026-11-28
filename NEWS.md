@@ -27,20 +27,20 @@ change reached the main branch.
 
 * `read_fixed_width(include_commented_recodes = TRUE)` applies the
   missing-value recodes a setup has put in a comment for the user to
-  turn on (#4, 2026-11-28). The default is unchanged.
+  turn on ([#4](https://github.com/jbearak/datparser/pull/4), 2026-11-28). The default is unchanged.
 
 ## Changes to what `read_fixed_width()` returns
 
 * A value label with stray quotes, such as `2 = ""DAY AFTER" PILL"` in
   one of CDC's 2002 setups, is read from its first quote to the last on
   its line, with a warning, and listed first in the read's warning.
-  Before, that code got an empty label and the next code none (#3,
+  Before, that code got an empty label and the next code none ([#3](https://github.com/jbearak/datparser/pull/3),
   2026-11-28).
 
 ## Moved from dta-parser
 
 * `read_fixed_width()` moved here from dta-parser, with the Rust reader
-  and its tests (#1, 2026-11-10). The setup warning's class is now
+  and its tests ([#1](https://github.com/jbearak/datparser/pull/1), 2026-11-10). The setup warning's class is now
   `datparser_fixed_width_warning`; it also keeps
   `datakit_fixed_width_warning`, its class before.
 
@@ -48,4 +48,4 @@ change reached the main branch.
 
 * An opt-in test compares `read_fixed_width()` on CDC's NSFG `.dat`
   files with dtaparser's `read_dta()` on `.dta` files made from the same
-  survey files (#2, 2026-11-28).
+  survey files ([#2](https://github.com/jbearak/datparser/pull/2), 2026-11-28).

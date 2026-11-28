@@ -14,9 +14,11 @@ statements.
 }
 \section{What counts as a recode}{
 
-A recode is \verb{IF cond THEN X = .;} (or \code{.A} to \code{.Z}) where \code{cond} is
+A recode is \verb{IF cond THEN X = .;} (or \code{.A} to \code{.Z}, or \code{._}, which
+the reader treats as \code{.}) where \code{cond} is
 one or more tests \code{X = number} joined by \code{OR}, all on the variable it
-sets, as in \verb{IF (X = 97 OR X = 98 OR X = 99) THEN X = .;}. Other
+sets, as in \verb{IF (X = 97 OR X = 98 OR X = 99) THEN X = .;}. The tests
+compare numbers, so \code{X = 9} matches a field of \code{9}, \code{ 9} or \code{09}. Other
 statements that set a variable to missing, such as
 \verb{IF X >= 97 THEN X = .;} or \verb{IF Y = 1 THEN X = .;}, are not recodes:
 they run under every \code{recodes} mode and leave the value labels as

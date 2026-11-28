@@ -107,7 +107,7 @@ full read peaked at 288 MB and 255 MB above R's own use, \code{n_max = 0}
 at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 
 Large files are read on several threads, by default at most three (on
-x86, half the processor count, up to three). Small reads use one. The
+x86, half the processor count, up to three). Small scans use one. The
 environment variable \code{DTA_THREADS}, named for the dta-parser project
 the reader comes from, sets the most it may use, up to the processor
 count: \code{Sys.setenv(DTA_THREADS = 1)} uses one.
@@ -134,7 +134,7 @@ asciiSetupReader does not run record-type selection, \code{RECFM=F} records
 or a setup split across files, which some NSFG cycles need. SAScii
 reads the \code{INPUT} columns of a setup but not its labels or recodes.
 readr's \code{read_fwf()} reads fixed-width files from column positions you
-give it, with no setup file. \code{\link[haven:labelled]{haven::labelled()}} and \code{\link[haven:na_tag]{haven::na_tag()}}
+give it, or that it guesses from blank columns, with no setup file. \code{\link[haven:labelled]{haven::labelled()}} and \code{\link[haven:na_tag]{haven::na_tag()}}
 work on the columns datparser returns.
 
 Coming from asciiSetupReader's \code{read_ascii_setup()}, these arguments
