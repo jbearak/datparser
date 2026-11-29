@@ -127,7 +127,7 @@ errors are identical to `FALSE`.
    reader cannot run gets one warning (`SkippedStatement`), at its own
    file and line, naming the reason: a name that `INPUT` does not
    define, a number set to text, a condition the reader does not run
-   (such as `NOT IN` or `IN (1:5)`), an order conflict (8), or letter
+   (such as `IN (1:5)`), an order conflict (8), or letter
    capacity (8).
 8. **No new errors.** The setup's live statements are checked by
    `check_order()` first, as today. Then each candidate commented recode

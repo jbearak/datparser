@@ -974,8 +974,8 @@ fn parse_setup(
 /// comment supplies them only if every piece of it is a missing rule
 /// ([`missing_rule`]); one that also holds anything else (prose, `DO`,
 /// `ELSE`, a starred line, other SAS) stays a comment, with a warning if
-/// it held a rule. Each rule is read as a recode or skipped with a
-/// warning saying why.
+/// it held a rule. Each rule is read as the live reader reads it
+/// ([`commented_rule`]) or skipped with a warning saying why.
 fn commented_unit(unit: &Unit, layout: &mut Layout) {
     let is_rule = |p: &Option<Statement>| p.as_ref().is_some_and(missing_rule);
     let rules = unit.pieces.iter().filter(|p| is_rule(p)).count();
@@ -1015,7 +1015,7 @@ fn missing_rule(st: &Statement) -> bool {
     let Some(then) = t.iter().position(|x| x.is_word("THEN")) else { return false };
     let missing = match &t[then + 1..] {
         [Tok::Word(_), eq, Tok::Missing(_)] => eq.is_sym("="),
-        [Tok::Word(_), eq, Tok::Str(s)] => eq.is_sym("=") && s.trim().is_empty(),
+        [Tok::Word(_), eq, Tok::Str(s)] => eq.is_sym("=") && s.trim_ascii().is_empty(),
         _ => false,
     };
     let mut i = 1;
@@ -1098,10 +1098,13 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
                     .reduce(|c, d| Cond::Or(Box::new(c), Box::new(d)))
                     .unwrap();
             }
-            named[a.target].extend(fresh);
+            // Claimed only once the order check below accepts the rule.
+            codes = fresh;
         }
         keep[i] = true;
-        if check_order(layout, &keep).is_err() {
+        if check_order(layout, &keep).is_ok() {
+            named[layout.assigns[i].target].extend(codes);
+        } else {
             keep[i] = false;
             let message = format!(
                 "skipped commented {} (with it, the data-step order is one the reader does not run)",
@@ -1522,27 +1525,27 @@ impl CondParser<'_> {
     }
 
     /// The list of `var IN (a, b ...)`, read as `var = a OR var = b ...`.
-    /// The commas may be left out. `NOT IN` and ranges such as `1:5` are
-    /// not read.
+    /// The commas may be left out, except before a signed number, so that
+    /// `IN (1-2)` is not read as `IN (1, -2)`. `NOT IN` and ranges such as
+    /// `1:5` are not read.
     fn in_list(&mut self, var: usize) -> std::result::Result<Cond, ()> {
         if !self.t.get(self.i).is_some_and(|x| x.is_sym("(")) {
             return Err(());
         }
         self.i += 1;
-        let mut c = None;
+        let mut c = Cond::Cmp { var, op: Op::Eq, value: self.value(var)? };
         loop {
+            match self.t.get(self.i) {
+                Some(x) if x.is_sym(")") => {
+                    self.i += 1;
+                    return Ok(c);
+                }
+                Some(x) if x.is_sym(",") => self.i += 1,
+                Some(x) if x.is_sym("-") || x.is_sym("+") => return Err(()),
+                _ => {}
+            }
             let cmp = Cond::Cmp { var, op: Op::Eq, value: self.value(var)? };
-            c = Some(match c {
-                None => cmp,
-                Some(c) => Cond::Or(Box::new(c), Box::new(cmp)),
-            });
-            if self.t.get(self.i).is_some_and(|x| x.is_sym(")")) {
-                self.i += 1;
-                return c.ok_or(());
-            }
-            if self.t.get(self.i).is_some_and(|x| x.is_sym(",")) {
-                self.i += 1;
-            }
+            c = Cond::Or(Box::new(c), Box::new(cmp));
         }
     }
 
@@ -1771,7 +1774,7 @@ impl Program {
                     } else {
                         keep[i] = false;
                         let message = format!(
-                            "skipped commented {} (with it, {} recodes more codes to `.` than there are letters .a to .z left)",
+                            "skipped commented {} (with it, {} needs more of the letters .a to .z than are left)",
                             a.comment.as_deref().unwrap(),
                             layout.vars[a.target].name
                         );

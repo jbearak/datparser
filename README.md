@@ -276,7 +276,8 @@ rule, so an example or a rule inside a commented-out `DO` block never
 runs. Each rule runs as it would uncommented: a recode as a recode, and
 any other (a range such as `X >= 97`, a test of another variable, a
 string set to blank) under `"setup"` and `"tagged"`, giving a plain
-`NA` or the letter it names. With `"none"` no commented rule runs. A
+`NA`, the letter it names, or `""` for a string. With `"none"` no
+commented rule runs. A
 rule naming a variable that `INPUT` does not define is skipped with a
 warning. A live recode of the same code
 wins over a commented one. A commented rule that the setup's order of

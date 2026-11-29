@@ -289,7 +289,7 @@ fn in_lists() {
     assert_eq!(none.nums("Y"), g.nums("Y"));
     // `NOT IN`, a range, an empty list and a list without parentheses
     // are skipped.
-    for cond in ["X NOT IN (8)", "X IN (1:9)", "X IN ()", "X IN 8"] {
+    for cond in ["X NOT IN (8)", "X IN (1:9)", "X IN ()", "X IN 8", "X IN (1-8)", "X IN (1 -8)"] {
         let g = read(&format!("DATA; INPUT X 1; IF {cond} THEN X = .;"), "8\n", Recodes::Setup);
         assert_eq!(g.nums("X"), [Ok(8.0)], "{cond}");
         assert_eq!(g.kinds(), [WarningKind::SkippedStatement], "{cond}");
@@ -1086,11 +1086,18 @@ fn commented_rules_the_reader_does_not_run_are_warned_about() {
 
 #[test]
 fn a_commented_rule_of_another_form_keeps_its_codes_beside_a_live_recode() {
-    // The live recode of 9 drops nothing from a rule that is not a
-    // recode: its range still runs.
-    let (x, w) = x_with("IF X = 9 THEN X = .;\n/* IF X = 9 OR X >= 97 THEN X = .A; */", "091\n981\n501\n");
+    // A live recode of 9 drops nothing from a rule that is not a recode:
+    // all of it still runs, before the live recode as the setup orders.
+    let (x, w) = x_with("/* IF X = 9 OR X >= 97 THEN X = .A; */\nIF X = 9 THEN X = .;", "091\n981\n501\n");
     assert!(w.is_empty(), "{w:?}");
-    assert_eq!(x, [Err(M), Err(A), Ok(50.0)]);
+    assert_eq!(x, [Err(A), Err(A), Ok(50.0)]);
+    // A commented recode the order check rejects claims no code, so the
+    // same recode later, where the order allows it, still runs.
+    let rule = "/* IF X IN (98, 99) THEN X = .; */";
+    let (x, w) = x_with(&format!("{rule}\nIF X = 1 THEN Y = .;\n{rule}"), "981\n");
+    assert_eq!(x, [Err(M)]);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("skipped commented line 3:"), "{w:?}");
     // A test of a variable an earlier statement assigns is an order the
     // reader does not run: skipped, with a warning.
     let (x, w) = x_with("IF X = 9 THEN Y = 3;\n/* IF Y = 3 THEN X = .; */", "091\n");
@@ -1198,7 +1205,7 @@ fn tagged_letters_take_commented_codes_in_setup_order() {
         let g = read_commented(&setup, "10\n35\n91\n", Recodes::Tagged);
         assert_eq!(g.nums("X"), [Err(2), Err(27), Ok(91.0)], "{comment}");
         assert_eq!(g.warnings.len(), 1, "{comment}: {:?}", g.warnings);
-        assert!(g.warnings[0].1.contains("than there are letters .a to .z left"), "{:?}", g.warnings);
+        assert!(g.warnings[0].1.contains("needs more of the letters .a to .z than are left"), "{:?}", g.warnings);
         // "setup" has no letters to run out of.
         let g = read_commented(&setup, "10\n35\n91\n", Recodes::Setup);
         assert!(g.warnings.is_empty(), "{:?}", g.warnings);
