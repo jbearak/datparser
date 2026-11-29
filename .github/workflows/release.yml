@@ -7,11 +7,20 @@
 # every one.
 #
 # Pages must be set to deploy from GitHub Actions (Settings > Pages).
+#
+# A pull request that touches the release's files builds and tests the
+# packages the same way, but publishes nothing.
 
 name: release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/place-r-binaries.R
+      - scripts/r-repo-index.html
+      - DESCRIPTION
 
 jobs:
   source:
@@ -22,6 +31,7 @@ jobs:
       - uses: r-lib/actions/setup-r@v2
       - run: R CMD build .
       - name: The version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
         run: test -f "datparser_${GITHUB_REF_NAME#v}.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
@@ -73,6 +83,7 @@ jobs:
 
   publish:
     needs: binary
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write

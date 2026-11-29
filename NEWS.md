@@ -1,6 +1,6 @@
-# datparser 0.0.9000 (development version)
+# datparser 0.1.0
 
-datparser has not had a release yet. Until 1.0.0, a version may change
+The first release, 2026-11-29. Until 1.0.0, a version may change
 what `read_fixed_width()` returns; this file says when one does, under
 "Changes to what `read_fixed_width()` returns". Dates are when each
 change reached the main branch.
