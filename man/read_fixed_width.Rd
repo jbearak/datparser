@@ -83,8 +83,9 @@ missing-value recodes that the setup has commented out, such as
 applies such rules by default; its \code{missing_values = "active"} leaves
 them out, as this default does.) \code{recodes} still says what a recode
 becomes, so with \code{recodes = "none"} this has no effect. Only a
-comment after the data step's \code{INPUT} that holds nothing but recodes
-is read, and a commented rule never makes a read fail; see
+comment after the data step's \code{INPUT} that holds nothing but rules
+setting variables to missing is read. Each runs as it would
+uncommented, and a commented rule never makes a read fail; see
 \link{datparser_missing} for the rules.}
 }
 \value{

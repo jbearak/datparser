@@ -265,6 +265,38 @@ fn letters_the_setup_assigns_otherwise_are_reserved_too() {
 }
 
 #[test]
+fn in_lists() {
+    // `v IN (a, b ...)`, with or without commas, is `v = a OR v = b ...`,
+    // so on its own variable it is a recode.
+    let setup = "PROC FORMAT; VALUE f 8='DK' 9='NA';
+        DATA; INPUT X 1 S $ 2-3 Y 4-5;
+        IF Y IN (-1 7) OR X = 1 THEN Y = .;
+        IF X IN (9, 8) THEN X = .;
+        IF S IN ('zz', 'yy') THEN S = ' ';
+        FORMAT X f.;";
+    let data = "8zz-1\n9ab 7\n1yy 3\n2ab 5\n";
+    let g = read(setup, data, Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    assert_eq!(g.nums("X"), [Err(M), Err(M), Ok(1.0), Ok(2.0)]);
+    assert_eq!(g.strs("S"), ["", "ab", "", "ab"]);
+    assert_eq!(g.nums("Y"), [Err(M), Err(M), Err(M), Ok(5.0)]);
+    let t = read(setup, data, Recodes::Tagged);
+    assert_eq!(t.nums("X"), [Err(B), Err(A), Ok(1.0), Ok(2.0)]);
+    assert_eq!(t.value_labels("X"), [(".a".into(), "NA".into()), (".b".into(), "DK".into())]);
+    let none = read(setup, data, Recodes::None);
+    assert_eq!(none.nums("X"), [Ok(8.0), Ok(9.0), Ok(1.0), Ok(2.0)]);
+    // Y's rule tests X too, so it is not a recode and runs under "none".
+    assert_eq!(none.nums("Y"), g.nums("Y"));
+    // `NOT IN`, a range, an empty list and a list without parentheses
+    // are skipped.
+    for cond in ["X NOT IN (8)", "X IN (1:9)", "X IN ()", "X IN 8"] {
+        let g = read(&format!("DATA; INPUT X 1; IF {cond} THEN X = .;"), "8\n", Recodes::Setup);
+        assert_eq!(g.nums("X"), [Ok(8.0)], "{cond}");
+        assert_eq!(g.kinds(), [WarningKind::SkippedStatement], "{cond}");
+    }
+}
+
+#[test]
 fn codes_sent_to_one_letter_share_it() {
     let setup = "PROC FORMAT; VALUE f 8='DK' 9='NA';
         DATA; INPUT X 1; IF X = 9 OR X = 8 THEN X = .D; FORMAT X f.;";
@@ -999,28 +1031,71 @@ fn a_comment_that_mixes_rules_with_anything_else_is_not_read() {
 }
 
 #[test]
+fn commented_rules_run_as_they_would_uncommented() {
+    // An IN list, a range, AND, a test of another variable, a string set
+    // to blank, and a rule that changes nothing: each is read as the live
+    // reader reads it uncommented.
+    let rules = "IF X IN (8, 9) THEN X = .;\nIF X >= 97 THEN X = .;\nIF X = 50 AND Y = 2 THEN X = .;\nIF Y = 3 THEN X = .B;\nIF S = 'zz' THEN S = ' ';\nIF X = . THEN X = .;\n";
+    let data = "081ab\n091ab\n982ab\n502ab\n501zz\n403  \n";
+    let setup = format!("DATA;\nINPUT X 1-2 Y 3 S $ 4-5;\n/*\n{rules}*/\n");
+    let uncommented = format!("DATA;\nINPUT X 1-2 Y 3 S $ 4-5;\n{rules}");
+    let g = read_commented(&setup, data, Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    assert_eq!(g.nums("X"), [Err(M), Err(M), Err(M), Err(M), Ok(50.0), Err(B)]);
+    assert_eq!(g.strs("S"), ["ab", "ab", "ab", "ab", "", ""]);
+    let live = read(&uncommented, data, Recodes::Setup);
+    assert_eq!(live.nums("X"), g.nums("X"));
+    assert_eq!(live.strs("S"), g.strs("S"));
+    // Under "tagged" the IN list is a recode and takes letters; the
+    // others give what they set, as live ones do. `.B` is reserved, so 8
+    // and 9 are `.a` and `.c`.
+    let t = read_commented(&setup, data, Recodes::Tagged);
+    assert_eq!(t.nums("X"), [Err(A), Err(4), Err(M), Err(M), Ok(50.0), Err(B)]);
+    assert_eq!(t.nums("X"), read(&uncommented, data, Recodes::Tagged).nums("X"));
+    // Under "none", no commented rule runs, recode or not.
+    let none = read_commented(&setup, data, Recodes::None);
+    assert_eq!(none.nums("X"), read(&setup, data, Recodes::None).nums("X"));
+    assert_eq!(none.strs("S"), ["ab", "ab", "ab", "ab", "zz", ""]);
+    // None of them is read or warned about by default.
+    let off = read(&setup, data, Recodes::Setup);
+    assert!(off.warnings.is_empty());
+    assert_eq!(off.nums("X")[0], Ok(8.0));
+}
+
+#[test]
 fn commented_rules_the_reader_does_not_run_are_warned_about() {
-    let setup = "DATA;\nINPUT X 1-2 Y 3 S $ 4-5;\n/*\nIF X IN (8, 9) THEN X = .;\nIF X >= 97 THEN X = .;\nIF X = 9 AND X = 9 THEN X = .;\nIF Y = 1 THEN X = .;\nIF Z = 9 THEN Z = .;\nIF S = 'zz' THEN S = ' ';\nIF X = . THEN X = .;\nIF X = 9 THEN W = .;\nIF (Z = 9) THEN X = .;\n*/\n";
+    let setup = "DATA;\nINPUT X 1-2 Y 3 S $ 4-5;\n/*\nIF Z = 9 THEN Z = .;\nIF X = 9 THEN W = .;\nIF (Z = 9) THEN X = .;\nIF X = 99 THEN X = ' ';\nIF X IN (1:9) THEN X = .;\nIF X = 'zz' THEN X = .;\n*/\n";
     let g = read_commented(setup, "991zz\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(99.0)]);
     let w: Vec<&str> = g.warnings.iter().map(|w| w.1.as_str()).collect();
     assert_eq!(
         w,
         [
-            "skipped commented line 4: IF X IN ( 8 , 9 ) THEN X = .; (IN lists are not read)",
-            "skipped commented line 5: IF X >= 97 THEN X = .; (ranges and AND are not read)",
-            "skipped commented line 6: IF X = 9 AND X = 9 THEN X = .; (ranges and AND are not read)",
-            "skipped commented line 7: IF Y = 1 THEN X = .; (it tests a variable other than X)",
-            "skipped commented line 8: IF Z = 9 THEN Z = .; (it sets Z, which INPUT does not define)",
-            "skipped commented line 9: IF S = 'zz' THEN S = ' '; (S is a string; only numbers are recoded)",
-            "skipped commented line 10: IF X = . THEN X = .; (it is not a recode of codes to missing)",
-            "skipped commented line 11: IF X = 9 THEN W = .; (it sets W, which INPUT does not define)",
-            "skipped commented line 12: IF ( Z = 9 ) THEN X = .; (it tests Z, which INPUT does not define)",
+            "skipped commented line 4: IF Z = 9 THEN Z = .; (it sets Z, which INPUT does not define)",
+            "skipped commented line 5: IF X = 9 THEN W = .; (it sets W, which INPUT does not define)",
+            "skipped commented line 6: IF ( Z = 9 ) THEN X = .; (it tests Z, which INPUT does not define)",
+            "skipped commented line 7: IF X = 99 THEN X = ' '; (it sets the number X to text)",
+            "skipped commented line 8: IF X IN ( 1 : 9 ) THEN X = .; (the reader does not run its condition)",
+            "skipped commented line 9: IF X = 'zz' THEN X = .; (the reader does not run its condition)",
         ]
     );
     assert!(g.kinds().iter().all(|&k| k == WarningKind::SkippedStatement));
     // None of them is read or warned about by default.
     assert!(read(setup, "991zz\n", Recodes::Setup).warnings.is_empty());
+}
+
+#[test]
+fn a_commented_rule_of_another_form_keeps_its_codes_beside_a_live_recode() {
+    // The live recode of 9 drops nothing from a rule that is not a
+    // recode: its range still runs.
+    let (x, w) = x_with("IF X = 9 THEN X = .;\n/* IF X = 9 OR X >= 97 THEN X = .A; */", "091\n981\n501\n");
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(x, [Err(M), Err(A), Ok(50.0)]);
+    // A test of a variable an earlier statement assigns is an order the
+    // reader does not run: skipped, with a warning.
+    let (x, w) = x_with("IF X = 9 THEN Y = 3;\n/* IF Y = 3 THEN X = .; */", "091\n");
+    assert_eq!(x, [Ok(9.0)]);
+    assert_eq!(w, ["skipped commented line 4: IF Y = 3 THEN X = .; (with it, the data-step order is one the reader does not run)"]);
 }
 
 #[test]
@@ -1134,11 +1209,11 @@ fn tagged_letters_take_commented_codes_in_setup_order() {
 #[test]
 fn commented_recodes_in_a_setup_of_several_files() {
     let input = "DATA;\nINPUT X 1-2 Y 3;\n";
-    let missing = "\n/* IF X = 91 THEN X = .; */\n/* IF X IN (1) THEN X = .; */\n";
+    let missing = "\n/* IF X = 91 THEN X = .; */\n/* IF Z = 1 THEN X = .; */\n";
     let g = try_read_commented(&[input, missing], "911\n", Recodes::Setup).unwrap();
     assert_eq!(g.nums("X"), [Err(missing::SYSTEM)]);
     assert_eq!(g.warnings.len(), 1);
-    assert!(g.warnings[0].1.starts_with("skipped commented file 2 line 3: IF X IN"), "{:?}", g.warnings);
+    assert!(g.warnings[0].1.starts_with("skipped commented file 2 line 3: IF Z = 1"), "{:?}", g.warnings);
 }
 
 #[test]

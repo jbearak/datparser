@@ -65,8 +65,9 @@
 #'   applies such rules by default; its `missing_values = "active"` leaves
 #'   them out, as this default does.) `recodes` still says what a recode
 #'   becomes, so with `recodes = "none"` this has no effect. Only a
-#'   comment after the data step's `INPUT` that holds nothing but recodes
-#'   is read, and a commented rule never makes a read fail; see
+#'   comment after the data step's `INPUT` that holds nothing but rules
+#'   setting variables to missing is read. Each runs as it would
+#'   uncommented, and a commented rule never makes a read fail; see
 #'   [datparser_missing] for the rules.
 #' @return A tibble. Numeric columns take the smallest type that holds
 #'   their values: integers when every value, in every record the setup

@@ -169,11 +169,15 @@ impl FixedWidthSetup {
     /// `/* IF X = 9 THEN X = .; */`. A block comment between statements,
     /// or a `* ... ;` comment statement, in the DATA step after its
     /// `INPUT`, supplies them when every statement in it is a rule setting
-    /// a variable to missing; such a rule is read if it has the live recode
-    /// form (an `OR` of `v = number` on one numeric `v`, set to `.` or `.A`
-    /// to `.Z`) and skipped with a warning otherwise. A comment that also
-    /// holds anything else stays a comment. A live recode of the same code
-    /// wins. A commented recode never makes the setup fail: one the
+    /// a variable to missing (`.`, `.A` to `.Z`, or a blank string). Such
+    /// a rule is read as the live reader would read it uncommented: as a
+    /// recode if it has the recode form (an `OR` or `IN` list of numbers
+    /// tested on the numeric `v` it sets), and otherwise as an assignment,
+    /// such as `IF X >= 97 THEN X = .;` or `IF Y = 1 THEN X = .;`. One
+    /// whose names `INPUT` does not define, or whose condition the reader
+    /// does not run, is skipped with a warning. A comment that also holds
+    /// anything else stays a comment. A live recode of the same code wins.
+    /// A commented rule never makes the setup fail: one the
     /// data-step order or (with [`Recodes::Tagged`]) the letters `.a` to
     /// `.z` cannot take is skipped with a warning. A read with
     /// [`Recodes::None`] uses none of them and gives none of their
@@ -754,15 +758,6 @@ impl Cond {
         }
     }
 
-    /// Whether it compares with anything but `=`, or uses `AND`.
-    fn is_range(&self) -> bool {
-        match self {
-            Cond::Cmp { op, .. } => *op != Op::Eq,
-            Cond::And(..) => true,
-            Cond::Or(a, b) => a.is_range() || b.is_range(),
-        }
-    }
-
     /// The codes of `X = a OR X = b ...` on `target`, or `None`.
     fn recode_codes(&self, target: usize, out: &mut Vec<f64>) -> bool {
         match self {
@@ -998,7 +993,7 @@ fn commented_unit(unit: &Unit, layout: &mut Layout) {
         return;
     }
     for st in unit.pieces.iter().flatten() {
-        match commented_recode(st, layout) {
+        match commented_rule(st, layout) {
             Ok(a) => layout.assigns.push(a),
             Err(why) => {
                 let message = format!("skipped commented {} ({why})", st.show());
@@ -1037,10 +1032,12 @@ fn missing_rule(st: &Statement) -> bool {
         }
 }
 
-/// A missing rule as a recode: exactly the live recode form, an `OR` of
-/// `v = number` on one numeric variable `v`, set to `.` or `.A` to `.Z`;
-/// otherwise why it is not read.
-fn commented_recode(st: &Statement, layout: &Layout) -> std::result::Result<Assign, String> {
+/// A missing rule as the live reader runs it: a recode when it has the
+/// recode form (an `OR` of `v = number` on the numeric `v` it sets), and
+/// otherwise an `IF cond THEN v = missing` that runs under every
+/// `recodes` mode but `"none"`; or why it is not read. Unlike
+/// [`parse_if`], it never fails.
+fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign, String> {
     let t = &st.toks;
     let then = t.iter().position(|x| x.is_word("THEN")).unwrap();
     let (Tok::Word(name), value) = (&t[then + 1], &t[then + 3]) else { unreachable!() };
@@ -1048,35 +1045,19 @@ fn commented_recode(st: &Statement, layout: &Layout) -> std::result::Result<Assi
         return Err(format!("it sets {name}, which INPUT does not define"));
     };
     let var = &layout.vars[target];
-    let missing = match value {
-        Tok::Missing(c) if !var.is_str => *c,
-        _ if var.is_str => return Err(format!("{} is a string; only numbers are recoded", var.name)),
+    let value = match value {
+        Tok::Missing(c) => Const::Missing(*c),
+        _ if var.is_str => Const::Str(String::new()),
         _ => return Err(format!("it sets the number {} to text", var.name)),
     };
     let mut p = CondParser { t: &t[1..then], i: 0, layout, unknown: None };
-    let cond = match p.or() {
-        Ok(c) if p.i == p.t.len() => c,
-        _ => {
-            return Err(match p.unknown {
-                Some(n) => format!("it tests {n}, which INPUT does not define"),
-                None if t[1..then].iter().any(|x| x.is_word("IN")) => "IN lists are not read".to_string(),
-                None => "the reader does not run its condition".to_string(),
-            })
-        }
-    };
-    let mut vars = Vec::new();
-    cond.vars(&mut vars);
-    if vars.iter().any(|&v| v != target) {
-        return Err(format!("it tests a variable other than {}", var.name));
+    match p.or() {
+        Ok(cond) if p.i == p.t.len() => Ok(Assign { loc: st.loc, target, cond, value, comment: Some(st.show()) }),
+        _ => Err(match p.unknown {
+            Some(n) => format!("it tests {n}, which INPUT does not define"),
+            None => "the reader does not run its condition".to_string(),
+        }),
     }
-    if !cond.recode_codes(target, &mut Vec::new()) {
-        return Err(if cond.is_range() {
-            "ranges and AND are not read".to_string()
-        } else {
-            "it is not a recode of codes to missing".to_string()
-        });
-    }
-    Ok(Assign { loc: st.loc, target, cond, value: Const::Missing(missing), comment: Some(st.show()) })
 }
 
 /// Settle the commented recodes after the setup is parsed. The live
@@ -1105,19 +1086,20 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
             continue;
         }
         let mut codes = Vec::new();
-        a.cond.recode_codes(a.target, &mut codes);
-        let fresh: Vec<f64> = codes.iter().copied().filter(|x| !named[a.target].contains(x)).collect();
-        if fresh.is_empty() {
-            continue;
+        if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
+            let fresh: Vec<f64> = codes.iter().copied().filter(|x| !named[a.target].contains(x)).collect();
+            if fresh.is_empty() {
+                continue;
+            }
+            if fresh.len() < codes.len() {
+                a.cond = fresh
+                    .iter()
+                    .map(|&x| Cond::Cmp { var: a.target, op: Op::Eq, value: Const::Num(x) })
+                    .reduce(|c, d| Cond::Or(Box::new(c), Box::new(d)))
+                    .unwrap();
+            }
+            named[a.target].extend(fresh);
         }
-        if fresh.len() < codes.len() {
-            a.cond = fresh
-                .iter()
-                .map(|&x| Cond::Cmp { var: a.target, op: Op::Eq, value: Const::Num(x) })
-                .reduce(|c, d| Cond::Or(Box::new(c), Box::new(d)))
-                .unwrap();
-        }
-        named[a.target].extend(fresh);
         keep[i] = true;
         if check_order(layout, &keep).is_err() {
             keep[i] = false;
@@ -1509,6 +1491,10 @@ impl CondParser<'_> {
             self.unknown = Some(name.clone());
             return Err(());
         };
+        if self.t.get(self.i + 1).is_some_and(|x| x.is_word("IN")) {
+            self.i += 2;
+            return self.in_list(var);
+        }
         let op = match self.t.get(self.i + 1) {
             Some(Tok::Sym(s)) => match s.as_str() {
                 "=" => Op::Eq,
@@ -1531,13 +1517,45 @@ impl CondParser<'_> {
             _ => return Err(()),
         };
         self.i += 2;
+        let value = self.value(var)?;
+        Ok(Cond::Cmp { var, op, value })
+    }
+
+    /// The list of `var IN (a, b ...)`, read as `var = a OR var = b ...`.
+    /// The commas may be left out. `NOT IN` and ranges such as `1:5` are
+    /// not read.
+    fn in_list(&mut self, var: usize) -> std::result::Result<Cond, ()> {
+        if !self.t.get(self.i).is_some_and(|x| x.is_sym("(")) {
+            return Err(());
+        }
+        self.i += 1;
+        let mut c = None;
+        loop {
+            let cmp = Cond::Cmp { var, op: Op::Eq, value: self.value(var)? };
+            c = Some(match c {
+                None => cmp,
+                Some(c) => Cond::Or(Box::new(c), Box::new(cmp)),
+            });
+            if self.t.get(self.i).is_some_and(|x| x.is_sym(")")) {
+                self.i += 1;
+                return c.ok_or(());
+            }
+            if self.t.get(self.i).is_some_and(|x| x.is_sym(",")) {
+                self.i += 1;
+            }
+        }
+    }
+
+    /// A constant compared with `var`: a number for a number, a string
+    /// for a string.
+    fn value(&mut self, var: usize) -> std::result::Result<Const, ()> {
         let len = if self.t.get(self.i).is_some_and(|x| x.is_sym("-") || x.is_sym("+")) { 2 } else { 1 };
         let value = self.t.get(self.i..self.i + len).and_then(constant).ok_or(())?;
         self.i += len;
         if matches!(value, Const::Str(_)) != self.layout.vars[var].is_str {
             return Err(());
         }
-        Ok(Cond::Cmp { var, op, value })
+        Ok(value)
     }
 }
 

@@ -24,8 +24,10 @@
 #'
 #' A condition compares an `INPUT` variable with a number, a quoted
 #' string or a missing value, using `=`, `^=`, `~=`, `<`, `<=`, `>`,
-#' `>=` or `EQ`, `NE`, `LT`, `LE`, `GT`, `GE`, and combines comparisons
-#' with `AND` (`&`), `OR` (`|`) and parentheses. SAS's order holds:
+#' `>=` or `EQ`, `NE`, `LT`, `LE`, `GT`, `GE`, or tests it against a list
+#' (`X IN (98, 99)`, `S IN ('a' 'b')`, the same as `X = 98 OR X = 99`),
+#' and combines them with `AND` (`&`), `OR` (`|`) and parentheses.
+#' SAS's order holds:
 #' missing values are below every number.
 #'
 #' Keywords and variable names are case-insensitive; columns keep the
@@ -44,8 +46,9 @@
 #'   are not whole numbers, each with its own warning, and character
 #'   formats (`VALUE $name`). A `FORMAT` that names a character format
 #'   adds no labels, without a warning.
-#' - `IF` statements of other forms, such as `IN` lists or an action
-#'   other than `DELETE` or setting one variable to a constant.
+#' - `IF` statements of other forms, such as `NOT IN`, a list with a
+#'   range (`IN (1:5)`) or an action other than `DELETE` or setting one
+#'   variable to a constant.
 #' - `IF cond THEN DO;` and `END;`. **The statements between them are not
 #'   skipped**: the reader reads each on its own, so an `IF` inside the
 #'   block runs on every record, without the block's condition. For
@@ -129,7 +132,8 @@ NULL
 #' A recode is `IF cond THEN X = .;` (or `.A` to `.Z`, or `._`, which
 #' the reader treats as `.`) where `cond` is
 #' one or more tests `X = number` joined by `OR`, all on the variable it
-#' sets, as in `IF (X = 97 OR X = 98 OR X = 99) THEN X = .;`. The tests
+#' sets, as in `IF (X = 97 OR X = 98 OR X = 99) THEN X = .;`, or a list,
+#' as in `IF X IN (97, 98, 99) THEN X = .;`. The tests
 #' compare numbers, so `X = 9` matches a field of `9`, ` 9` or `09`. Other
 #' statements that set a variable to missing, such as
 #' `IF X >= 97 THEN X = .;` or `IF Y = 1 THEN X = .;`, are not recodes:
@@ -194,12 +198,17 @@ NULL
 #' statements or a `* ... ;` comment statement, comes after the data
 #' step's `INPUT`, and holds nothing but rules that set a variable to
 #' missing. A comment that also holds prose, `DO`, `ELSE` or other SAS
-#' stays a comment, with a warning if it held such a rule. Among those
-#' rules, only recodes (above) are read; others are skipped with a
-#' warning. A code that a live recode of the same variable names keeps
-#' the live recode. A commented rule never makes a read fail. One that
-#' the setup's order of statements, or the letters `.a` to `.z` under
-#' `"tagged"`, cannot take is skipped with a warning.
+#' stays a comment, with a warning if it held such a rule. Each rule is
+#' read as it would be uncommented: a recode (above) as a recode, and any
+#' other, such as `IF X >= 97 THEN X = .;`, `IF Y = 1 THEN X = .;` or
+#' `IF S = 'zz' THEN S = ' ';`, as a statement that runs under `"setup"`
+#' and `"tagged"`. With `recodes = "none"` no commented rule runs. A
+#' rule naming a variable that `INPUT` does not define, or with a
+#' condition the reader does not run, is skipped with a warning. A code
+#' that a live recode of the same variable names keeps the live recode.
+#' A commented rule never makes a read fail. One that the setup's order
+#' of statements, or the letters `.a` to `.z` under `"tagged"`, cannot
+#' take is skipped with a warning.
 #'
 #' @examples
 #' dir <- tempfile()

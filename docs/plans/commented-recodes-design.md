@@ -114,20 +114,21 @@ errors are identical to `FALSE`.
    far. This is deliberately stricter than the live reader, whose
    `saw_input` carries into a second DATA step; the live reader is not
    changed.
-6. **Read.** A missing rule in an eligible unit is read as a recode when
-   it is exactly the live recode form: an `OR` of `v = number` (`EQ`, `|`,
-   parentheses and signed numbers allowed) on one numeric `v` that
-   `INPUT` defines, with `THEN v = .`, `._` or `.A`–`.Z`. It goes in at
-   its place in setup order.
-7. **Warned and skipped.** Every other missing rule in an eligible unit
-   gets one warning (`SkippedStatement`), at its own file and line,
-   naming the reason. The reasons are an `IN` list, a range or `AND`, a
-   condition that names another variable, a name that `INPUT` does not
-   define, a string variable or blank target, and an order conflict
-   (8), letter capacity (8), or, as the fallback, "not a recode of
-   codes to missing" (for example `IF X = . THEN X = .`). These forms
-   are narrower than what the live reader runs. A live
-   `IF H >= 7 THEN H = .` still runs, but commented it is skipped.
+6. **Read.** A missing rule in an eligible unit is read as the live
+   reader would read it uncommented, and goes in at its place in setup
+   order. One with the live recode form, an `OR` of `v = number` or an
+   `IN` list of numbers (`EQ`, `|`, parentheses and signed numbers
+   allowed) on one numeric `v` that `INPUT` defines, with `THEN v = .`,
+   `._` or `.A`-`.Z`, is a recode. Any other (a range, `AND`, a test of
+   another variable, a string set to blank) is an assignment, as a live
+   `IF` of that form is: it runs under `"setup"` and `"tagged"`, not
+   under `"none"`, and never takes a letter of its own.
+7. **Warned and skipped.** A missing rule in an eligible unit that the
+   reader cannot run gets one warning (`SkippedStatement`), at its own
+   file and line, naming the reason: a name that `INPUT` does not
+   define, a number set to text, a condition the reader does not run
+   (such as `NOT IN` or `IN (1:5)`), an order conflict (8), or letter
+   capacity (8).
 8. **No new errors.** The setup's live statements are checked by
    `check_order()` first, as today. Then each candidate commented recode
    is added in setup order and kept only if `check_order()` still passes
@@ -284,3 +285,15 @@ says what happens at letter capacity, rule 5 says it is stricter than the
 live reader, a rejected comment warns only where it is eligible, and the
 `"none"` guarantee holds in Rust (`FixedWidth::read` drops commented
 recodes and their warnings under `Recodes::None`), not only in R.
+
+## After the first release of the option
+
+The first implementation read only the strict recode form and skipped
+`IN` lists, ranges, tests of another variable and string blanks with a
+warning. Rules 6 and 7 now read every rule the live reader runs, and
+`IN` lists became part of the live condition syntax, so a live
+`IF X IN (98, 99) THEN X = .;` is a recode too. Rule 9 applies only to
+recodes: a code that a live recode names is not dropped from a rule of
+another form. asciiSetupReader 3.0.0 still differs in two ways: it sets
+a blanked string to `NA`, where datparser gives `""`, and it skips a
+rule that tests another variable, which datparser runs.
