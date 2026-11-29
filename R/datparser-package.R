@@ -68,17 +68,20 @@
 #' `scripts/bench-fixed-width.R` in the GitHub repository times two
 #' synthetic files on an Apple M-series Mac (best of three runs):
 #'
-#' | Reader | Long | Wide |
-#' |---|---|---|
-#' | datparser | 0.22 s | 0.17 s |
-#' | datparser, 5 columns | 0.06 s | 0.02 s |
-#' | asciiSetupReader 3.0.0 | 1.60 s | 3.88 s |
-#' | readr `read_fwf()` | 0.16 s | 1.06 s |
+#' | Reader | Work done | Long | Wide |
+#' |---|---|---|---|
+#' | datparser | setup, values, labels, recodes | 0.22 s | 0.17 s |
+#' | datparser, 5 columns | setup, values, labels, recodes | 0.06 s | 0.02 s |
+#' | asciiSetupReader 3.0.0 | setup, values, labels, recodes | 1.60 s | 3.88 s |
+#' | readr `read_fwf()` | values only | 0.16 s | 1.06 s |
 #'
 #' The long file is 1,000,000 records of 31 columns (63 MB); the wide one
 #' is 10,000 records of 3,000 columns (60 MB). datparser and
-#' asciiSetupReader also apply the setup's labels and recodes; readr was
-#' given the column positions and reads only the values.
+#' asciiSetupReader read the column positions from the setup and also
+#' apply its labels and recodes. readr does not read the setup: the
+#' script supplied the column positions before timing `read_fwf()`, and
+#' it returns only the values, so its row is a baseline for parsing the
+#' text alone.
 #'
 #' The reader holds in memory the whole data file, an index of its
 #' records (24 bytes each), the text of every kept record for each string
