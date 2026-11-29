@@ -542,10 +542,11 @@ Expected values come from open-source readers only. The oracle for
 fixed-width reads is asciiSetupReader (MIT), with haven for tagged NAs
 (`docs/adr/0005-oracles.md`). Three comparisons check the reader:
 
-1. **A synthetic file.** A setup and data file in CDC's style, made
-   from a fixed seed, are read with asciiSetupReader and haven, and the
-   R tests compare `read_fixed_width()` with what they read. These run
-   in CI.
+1. **A synthetic file.** A setup and data file in CDC's style are
+   made from a fixed seed and read with asciiSetupReader; haven makes
+   its codes into tagged NAs for `recodes = "tagged"`. The result is
+   saved as JSON, and the R tests, which run in CI, compare
+   `read_fixed_width()` with it.
 2. **The NSFG against asciiSetupReader.** All 21 NSFG female
    respondent and pregnancy files are read with both packages, and the
    row counts, names, values, variable labels and value labels are
@@ -566,7 +567,7 @@ do each part:
 - `compat/fixed_width/make_fixed_width.R` writes a synthetic setup and
   data file in CDC's style from a fixed seed.
   `compat/fixed_width/expected_fixed_width.R` reads them with
-  asciiSetupReader and haven and writes
+  asciiSetupReader, makes the tagged NAs with haven, and writes
   `compat/expected/fixed_width.json`. Run both from the repository root.
 - `tests/testthat` checks the R package, including against that JSON
   file when run from a checkout.

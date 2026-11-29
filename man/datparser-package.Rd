@@ -124,8 +124,10 @@ compare \code{read_fixed_width()} with what asciiSetupReader and haven gave
 on a synthetic setup in CDC's style. Outside the package, scripts in
 the GitHub repository compare it with asciiSetupReader on all 21 NSFG
 female respondent and pregnancy files, and with dtaparser on \code{.dta}
-files that pandas writes from them, using CDC's Stata dictionaries for
-2002 on; those need CDC's files. \link{datparser_nsfg} has the details.
+files that pandas writes from them, with the layout and labels of
+CDC's Stata dictionaries and label programs (\code{.dct}, \code{.do}) for 2002
+on and of the SAS setups before that. Stata itself is not run. Both
+need CDC's files; \link{datparser_nsfg} has the details.
 }
 
 \section{Other packages}{
