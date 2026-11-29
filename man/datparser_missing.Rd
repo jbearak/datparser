@@ -17,7 +17,8 @@ statements.
 A recode is \verb{IF cond THEN X = .;} (or \code{.A} to \code{.Z}, or \code{._}, which
 the reader treats as \code{.}) where \code{cond} is
 one or more tests \code{X = number} joined by \code{OR}, all on the variable it
-sets, as in \verb{IF (X = 97 OR X = 98 OR X = 99) THEN X = .;}. The tests
+sets, as in \verb{IF (X = 97 OR X = 98 OR X = 99) THEN X = .;}, or a list,
+as in \verb{IF X IN (97, 98, 99) THEN X = .;}. The tests
 compare numbers, so \code{X = 9} matches a field of \code{9}, \code{ 9} or \code{09}. Other
 statements that set a variable to missing, such as
 \verb{IF X >= 97 THEN X = .;} or \verb{IF Y = 1 THEN X = .;}, are not recodes:
@@ -91,12 +92,17 @@ A comment supplies recodes only if it is a block comment between
 statements or a \verb{* ... ;} comment statement, comes after the data
 step's \code{INPUT}, and holds nothing but rules that set a variable to
 missing. A comment that also holds prose, \code{DO}, \code{ELSE} or other SAS
-stays a comment, with a warning if it held such a rule. Among those
-rules, only recodes (above) are read; others are skipped with a
-warning. A code that a live recode of the same variable names keeps
-the live recode. A commented rule never makes a read fail. One that
-the setup's order of statements, or the letters \code{.a} to \code{.z} under
-\code{"tagged"}, cannot take is skipped with a warning.
+stays a comment, with a warning if it held such a rule. Each rule is
+read as it would be uncommented: a recode (above) as a recode, and any
+other, such as \verb{IF X >= 97 THEN X = .;}, \verb{IF Y = 1 THEN X = .;} or
+\verb{IF S = 'zz' THEN S = ' ';}, as a statement that runs under \code{"setup"}
+and \code{"tagged"}. With \code{recodes = "none"} no commented rule runs. A
+rule naming a variable that \code{INPUT} does not define, or with a
+condition the reader does not run, is skipped with a warning. A code
+that a live recode of the same variable names keeps the live recode.
+A commented rule never makes a read fail. One that the setup's order
+of statements, or the letters \code{.a} to \code{.z} under \code{"tagged"}, cannot
+take is skipped with a warning.
 }
 
 \examples{

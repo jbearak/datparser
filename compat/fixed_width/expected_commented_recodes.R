@@ -5,10 +5,9 @@
 # ("active"), and write the values to
 # compat/expected/commented_recodes.json (null for missing).
 # read_fixed_width(include_commented_recodes = TRUE) applies the rules
-# it reads as asciiSetupReader's "all" does; its default reads as
-# "active". asciiSetupReader also applies the commented range rule on
-# KIDS, which read_fixed_width skips with a warning, so tests compare
-# KIDS only under "active".
+# as asciiSetupReader's "all" does; its default reads as "active". A
+# string set to blank is NA there and "" in read_fixed_width, so tests
+# compare NAME with that difference.
 # Run from the repository root:
 #   Rscript compat/fixed_width/expected_commented_recodes.R
 library(asciiSetupReader)

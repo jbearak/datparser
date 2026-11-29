@@ -108,13 +108,27 @@ test_that("with recodes = 'none', asking for commented recodes changes nothing",
   expect_null(attr(off, "warnings"))
 })
 
-test_that("commented rules the reader does not run are skipped with a warning", {
-  lines <- c(head(recode_lines(), -1), "/* IF INCOME >= 100 THEN INCOME = .; */", "RUN;")
+test_that("commented rules of other forms run as they would uncommented", {
+  rules <- c("IF INCOME >= 100 THEN INCOME = .;", "IF AGE IN (34, 45) THEN AGE = .;",
+             "IF Q1 = 2 AND Q2 = 9 THEN Q2 = .;", "IF Q1 = 1 THEN INCOME = .B;")
+  lines <- c(head(recode_lines(comments = FALSE), -2), "/*", rules, "*/", "RUN;")
+  x <- read_fixed_width(recode_data(), write_setup(lines), include_commented_recodes = TRUE)
+  expect_null(attr(x, "warnings"))
+  expect_identical(as.vector(x$AGE), c(NA, 97L, 98L, NA))
+  expect_identical(x$Q2, c(1L, 8L, NA, 8L))
+  expect_identical(haven::na_tag(x$INCOME), c("b", NA, NA, "b"))
+  expect_identical(as.vector(x$INCOME)[2], -1)
+  uncommented <- c(head(recode_lines(comments = FALSE), -2), rules, "RUN;")
+  expect_identical(read_fixed_width(recode_data(), write_setup(uncommented)), x)
+})
+
+test_that("commented rules the reader cannot run are skipped with a warning", {
+  lines <- c(head(recode_lines(), -1), "/* IF INCOME >= 100 THEN WAGES = .; */", "RUN;")
   setup <- write_setup(lines)
   expect_warning(x <- read_fixed_width(recode_data(), setup, include_commented_recodes = TRUE),
                  class = "datparser_fixed_width_warning")
   expect_identical(attr(x, "warnings"),
-                   "skipped commented line 16: IF INCOME >= 100 THEN INCOME = .; (ranges and AND are not read)")
+                   "skipped commented line 16: IF INCOME >= 100 THEN WAGES = .; (it sets WAGES, which INPUT does not define)")
   expect_identical(x$INCOME, c(5L, NA, 100L, NA))
   # By default it is a comment like any other.
   expect_no_warning(read_fixed_width(recode_data(), setup))
@@ -178,14 +192,16 @@ test_that("commented recodes are read as asciiSetupReader reads them", {
   setup <- compat("fixed_width", "commented_recodes.sas")
   off <- read_fixed_width(data, setup)
   expect_null(attr(off, "warnings"))
-  for (name in names(theirs$active)) {
+  for (name in setdiff(names(theirs$active), "NAME")) {
     expect_identical(as.double(off[[name]]), values(theirs$active[[name]]), label = name)
   }
-  expect_warning(on <- read_fixed_width(data, setup, include_commented_recodes = TRUE), "KIDS >= 97")
-  # asciiSetupReader also applies the commented range rule on KIDS, which
-  # read_fixed_width skips with that warning.
-  for (name in setdiff(names(theirs$all), "KIDS")) {
+  on <- read_fixed_width(data, setup, include_commented_recodes = TRUE)
+  expect_null(attr(on, "warnings"))
+  # A string set to blank is NA there and "" here.
+  for (name in setdiff(names(theirs$all), "NAME")) {
     expect_identical(as.double(on[[name]]), values(theirs$all[[name]]), label = name)
   }
-  expect_identical(on$KIDS, off$KIDS)
+  blank <- function(v) vapply(v, function(y) if (is.null(y)) "" else y, "")
+  expect_identical(on$NAME, structure(blank(theirs$all$NAME), label = "Interviewer initials"))
+  expect_identical(off$NAME, structure(blank(theirs$active$NAME), label = "Interviewer initials"))
 })

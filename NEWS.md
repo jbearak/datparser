@@ -28,9 +28,17 @@ change reached the main branch.
 * `read_fixed_width(include_commented_recodes = TRUE)` applies the
   missing-value recodes a setup has put in a comment for the user to
   turn on ([#4](https://github.com/jbearak/datparser/pull/4), 2026-11-28). The default is unchanged.
+  Since [#8](https://github.com/jbearak/datparser/pull/8) (2026-11-29), every commented rule that sets a variable to missing runs as
+  it would uncommented: `IN` lists, ranges such as `X >= 97`, tests of
+  another variable and strings set to blank, which were skipped with a
+  warning, now run too.
 
 ## Changes to what `read_fixed_width()` returns
 
+* An `IF` condition may test a variable against a list,
+  `X IN (98, 99)`, which reads as `X = 98 OR X = 99`, so
+  `IF X IN (98, 99) THEN X = .;` is a recode. Such statements were
+  skipped with a warning before ([#8](https://github.com/jbearak/datparser/pull/8), 2026-11-29).
 * A value label with stray quotes, such as `2 = ""DAY AFTER" PILL"` in
   one of CDC's 2002 setups, is read from its first quote to the last on
   its line, with a warning, and listed first in the read's warning.

@@ -182,8 +182,9 @@ in a variable whose setup recodes 97 "Refused" first, `.a` is
 distinct codes to `.` than it has letters free, `recodes = "tagged"`
 stops with an error; use `"setup"` for it.
 
-Only statements of the form `IF (X = a OR X = b ...) THEN X = .;` (or
-`.A` to `.Z`) on one numeric variable count as recodes. Other `IF`
+Only statements of the form `IF (X = a OR X = b ...) THEN X = .;` or
+`IF X IN (a, b ...) THEN X = .;` (or `.A` to `.Z`) on one numeric
+variable count as recodes. Other `IF`
 statements, such as `IF X >= 97 THEN X = .;`, run under every mode.
 
 `factors = TRUE` turns into factors only the columns with a value label
@@ -272,10 +273,13 @@ step's `INPUT`, and holds nothing but rules that set a variable to
 missing. A comment that also holds prose, a starred line, `DO`,
 `ELSE` or other SAS stays a comment, with a warning if it held such a
 rule, so an example or a rule inside a commented-out `DO` block never
-runs. Of those rules, the ones of the form
-`IF X = a OR X = b THEN X = .` (or `.A` to `.Z`) are read. Others (`IN`
-lists, ranges such as `X >= 97`, tests of another variable, strings set
-to blank) are skipped with a warning. A live recode of the same code
+runs. Each rule runs as it would uncommented: a recode as a recode, and
+any other (a range such as `X >= 97`, a test of another variable, a
+string set to blank) under `"setup"` and `"tagged"`, giving a plain
+`NA`, the letter it names, or `""` for a string. With `"none"` no
+commented rule runs. A
+rule naming a variable that `INPUT` does not define is skipped with a
+warning. A live recode of the same code
 wins over a commented one. A commented rule that the setup's order of
 statements, or (under `"tagged"`) the letters `.a` to `.z`, cannot take
 is skipped with a warning, so asking for commented recodes never makes
@@ -302,11 +306,11 @@ setups use. `?datparser_setup` has the full list.
 
 A condition compares an `INPUT` variable with a number, a quoted string
 or a missing value (`=`, `^=`, `~=`, `<`, `<=`, `>`, `>=`, or `EQ`,
-`NE`, `LT`, `LE`, `GT`, `GE`) and joins comparisons with `AND` (`&`),
-`OR` (`|`) and parentheses.
+`NE`, `LT`, `LE`, `GT`, `GE`) or with a list (`X IN (98, 99)`), and
+joins comparisons with `AND` (`&`), `OR` (`|`) and parentheses.
 
 Skipped with a warning: other procedures, `VALUE` ranges (`1-5`),
-`OTHER`, `LOW` and `HIGH`, character formats, `IN` lists, other
+`OTHER`, `LOW` and `HIGH`, character formats, `NOT IN`, other
 assignments, and statements such as `DROP`, `KEEP` or `ARRAY`.
 
 **`DO` blocks are not skipped as a whole.** The reader skips

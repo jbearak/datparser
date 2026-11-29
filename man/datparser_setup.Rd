@@ -30,8 +30,10 @@ says otherwise) and what makes it stop with an error.
 
 A condition compares an \code{INPUT} variable with a number, a quoted
 string or a missing value, using \code{=}, \verb{^=}, \verb{~=}, \code{<}, \code{<=}, \code{>},
-\code{>=} or \code{EQ}, \code{NE}, \code{LT}, \code{LE}, \code{GT}, \code{GE}, and combines comparisons
-with \code{AND} (\code{&}), \code{OR} (\code{|}) and parentheses. SAS's order holds:
+\code{>=} or \code{EQ}, \code{NE}, \code{LT}, \code{LE}, \code{GT}, \code{GE}, or tests it against a list
+(\verb{X IN (98, 99)}, \verb{S IN ('a' 'b')}, the same as \verb{X = 98 OR X = 99}),
+and combines them with \code{AND} (\code{&}), \code{OR} (\code{|}) and parentheses.
+SAS's order holds:
 missing values are below every number.
 
 Keywords and variable names are case-insensitive; columns keep the
@@ -53,8 +55,10 @@ statements.
 are not whole numbers, each with its own warning, and character
 formats (\code{VALUE $name}). A \code{FORMAT} that names a character format
 adds no labels, without a warning.
-\item \code{IF} statements of other forms, such as \code{IN} lists or an action
-other than \code{DELETE} or setting one variable to a constant.
+\item \code{IF} statements of other forms, such as \verb{NOT IN}, a list with a
+range (\code{IN (1:5)}) or with a signed number not set off by a comma
+(\code{IN (1 -2)}), or an action other than \code{DELETE} or setting one
+variable to a constant.
 \item \verb{IF cond THEN DO;} and \code{END;}. \strong{The statements between them are not
 skipped}: the reader reads each on its own, so an \code{IF} inside the
 block runs on every record, without the block's condition. For
