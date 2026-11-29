@@ -390,16 +390,19 @@ best of three runs. The long file repeats the 200 records of
 10,000 records of 3,000 labelled two-digit variables, about the shape
 of an NSFG respondent file. On an Apple M-series Mac with R 4.6.2:
 
-| Reader | Long: 1,000,000 × 31, 63 MB | Wide: 10,000 × 3,000, 60 MB |
-|---|---|---|
-| `datparser::read_fixed_width()` | 0.22 s | 0.17 s |
-| the same, 5 columns with `col_select` | 0.06 s | 0.02 s |
-| `asciiSetupReader::read_ascii_setup()` 3.0.0 | 1.60 s | 3.88 s |
-| `readr::read_fwf()` 2.2.0 | 0.16 s | 1.06 s |
+| Reader | Work done | Long: 1,000,000 × 31, 63 MB | Wide: 10,000 × 3,000, 60 MB |
+|---|---|---|---|
+| `datparser::read_fixed_width()` | setup, values, labels, recodes | 0.22 s | 0.17 s |
+| the same, 5 columns with `col_select` | setup, values, labels, recodes | 0.06 s | 0.02 s |
+| `asciiSetupReader::read_ascii_setup()` 3.0.0 | setup, values, labels, recodes | 1.60 s | 3.88 s |
+| `readr::read_fwf()` 2.2.0 | values only | 0.16 s | 1.06 s |
 
 datparser and asciiSetupReader read the column positions from the setup
-and also apply its labels and recodes. readr was given the same
-positions and reads only the values.
+and also apply its labels and recodes. readr does not read the setup:
+the script supplied the column positions before timing `read_fwf()`,
+and it returns only the values, with no variable labels, value labels
+or missing-value recodes. Its row is a baseline for parsing the text
+alone.
 
 The reader holds in memory the whole data file, an index of its records
 (24 bytes each), the text of every kept record for each string column
