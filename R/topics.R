@@ -47,7 +47,8 @@
 #'   formats (`VALUE $name`). A `FORMAT` that names a character format
 #'   adds no labels, without a warning.
 #' - `IF` statements of other forms, such as `NOT IN`, a list with a
-#'   range (`IN (1:5)`) or an action other than `DELETE` or setting one
+#'   range (`IN (1:5)`) or with a signed number not set off by a comma
+#'   (`IN (1 -2)`), or an action other than `DELETE` or setting one
 #'   variable to a constant.
 #' - `IF cond THEN DO;` and `END;`. **The statements between them are not
 #'   skipped**: the reader reads each on its own, so an `IF` inside the

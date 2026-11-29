@@ -56,7 +56,8 @@ are not whole numbers, each with its own warning, and character
 formats (\code{VALUE $name}). A \code{FORMAT} that names a character format
 adds no labels, without a warning.
 \item \code{IF} statements of other forms, such as \verb{NOT IN}, a list with a
-range (\code{IN (1:5)}) or an action other than \code{DELETE} or setting one
+range (\code{IN (1:5)}) or with a signed number not set off by a comma
+(\code{IN (1 -2)}), or an action other than \code{DELETE} or setting one
 variable to a constant.
 \item \verb{IF cond THEN DO;} and \code{END;}. \strong{The statements between them are not
 skipped}: the reader reads each on its own, so an \code{IF} inside the

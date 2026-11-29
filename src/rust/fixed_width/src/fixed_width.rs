@@ -1086,6 +1086,10 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
             continue;
         }
         let mut codes = Vec::new();
+        // The codes this rule claims once the order check accepts it: none
+        // for a rule that is not a recode (`recode_codes` may have filled
+        // `codes` part way before saying so).
+        let mut claim = Vec::new();
         if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
             let fresh: Vec<f64> = codes.iter().copied().filter(|x| !named[a.target].contains(x)).collect();
             if fresh.is_empty() {
@@ -1098,12 +1102,11 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
                     .reduce(|c, d| Cond::Or(Box::new(c), Box::new(d)))
                     .unwrap();
             }
-            // Claimed only once the order check below accepts the rule.
-            codes = fresh;
+            claim = fresh;
         }
         keep[i] = true;
         if check_order(layout, &keep).is_ok() {
-            named[layout.assigns[i].target].extend(codes);
+            named[layout.assigns[i].target].extend(claim);
         } else {
             keep[i] = false;
             let message = format!(

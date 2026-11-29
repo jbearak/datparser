@@ -1091,6 +1091,11 @@ fn a_commented_rule_of_another_form_keeps_its_codes_beside_a_live_recode() {
     let (x, w) = x_with("/* IF X = 9 OR X >= 97 THEN X = .A; */\nIF X = 9 THEN X = .;", "091\n981\n501\n");
     assert!(w.is_empty(), "{w:?}");
     assert_eq!(x, [Err(A), Err(A), Ok(50.0)]);
+    // Nor does it claim 9 from a later commented recode, which under
+    // "tagged" keeps 9 at `.a` and 8 at `.b`.
+    let setup = "DATA;\nINPUT X 1-2;\n/* IF X = 9 OR X >= 97 THEN X = .C; */\n/* IF X IN (9, 8) THEN X = .; */\n";
+    let g = read_commented(setup, "08\n", Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(B)]);
     // A commented recode the order check rejects claims no code, so the
     // same recode later, where the order allows it, still runs.
     let rule = "/* IF X IN (98, 99) THEN X = .; */";
