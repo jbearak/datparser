@@ -13,7 +13,7 @@ missing. datparser reads the two together with one function,
 \code{\link[=read_fixed_width]{read_fixed_width()}}, and returns a tibble with labels attached. It
 was written for CDC's National Survey of Family Growth (NSFG) and is
 checked against every female respondent and pregnancy file from 1973
-to 2017-2019.
+to 2017-2019 (see "How it is tested" below).
 }
 \section{Start here}{
 
@@ -124,7 +124,8 @@ compare \code{read_fixed_width()} with what asciiSetupReader and haven gave
 on a synthetic setup in CDC's style. Outside the package, scripts in
 the GitHub repository compare it with asciiSetupReader on all 21 NSFG
 female respondent and pregnancy files, and with dtaparser on \code{.dta}
-files made from them separately; those need CDC's files.
+files that pandas writes from them, using CDC's Stata dictionaries for
+2002 on; those need CDC's files. \link{datparser_nsfg} has the details.
 }
 
 \section{Other packages}{
