@@ -17,10 +17,10 @@ From the setup it takes:
 - missing-value recodes, such as `IF (KIDS = 98 OR KIDS = 99) THEN KIDS = .;`.
 
 The codes stay numbers, with the labels in attributes that haven
-understands. The reading is done in Rust (`src/rust`), which uses no
-crates from crates.io. It reads a million-record file about seven
-times as fast as asciiSetupReader, and a 3,000-column file over twenty
-times as fast ([Speed and memory](#speed-and-memory)).
+understands. The reading is done in Rust (`src/rust`). It reads a
+million-record file about seven times as fast as asciiSetupReader, and
+a 3,000-column file over twenty times as fast
+([Speed and memory](#speed-and-memory)).
 
 Contents: [Install](#install) ·
 [Read a file](#read-a-file) ·
