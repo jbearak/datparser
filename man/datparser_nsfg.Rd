@@ -117,8 +117,13 @@ label, and \code{recodes = "none"} keeps the codes as numbers
 \code{scripts/check-nsfg.R} in the GitHub repository compares
 \code{read_fixed_width()} with asciiSetupReader on all 21 files, and
 \code{tests/testthat/test-nsfg-cross-format.R} compares it with dtaparser's
-\code{read_dta()} on \code{.dta} files made separately, with pandas, from the
-same CDC files. Both need CDC's files and run only on a local copy.
+\code{read_dta()} on \code{.dta} files that pandas writes from the same \code{.dat}
+files. From 2002 on, those files take their layout and labels from
+CDC's Stata dictionaries and label programs (\code{.dct}, \code{.do}), a second
+description of each file by CDC; for 1973 to 1995, which have no Stata
+programs, they take them from the same SAS setups through a different
+parser. Stata itself is not run. Both checks need CDC's files and run
+only on a local copy.
 }
 
 \seealso{

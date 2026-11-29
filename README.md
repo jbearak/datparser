@@ -5,7 +5,8 @@ reads fixed-width text data through the SAS setup file (`.sas`) that
 describes it, and returns a tibble. CDC publishes the National Survey
 of Family Growth (NSFG) this way for every cycle from 1973 to
 2017-2019; the reader was written for those files and checked against
-all 21 female respondent and pregnancy files.
+all 21 female respondent and pregnancy files
+([how](#tests-and-the-oracle)).
 
 From the setup it takes:
 
@@ -539,25 +540,43 @@ tagged NA, read with `recodes = "tagged"` and `factors = FALSE`.
 
 Expected values come from open-source readers only. The oracle for
 fixed-width reads is asciiSetupReader (MIT), with haven for tagged NAs
-(`docs/adr/0005-oracles.md`).
+(`docs/adr/0005-oracles.md`). Three comparisons check the reader:
+
+1. **A synthetic file.** A setup and data file in CDC's style are
+   made from a fixed seed and read with asciiSetupReader; haven makes
+   its codes into tagged NAs for `recodes = "tagged"`. The result is
+   saved as JSON, and the R tests, which run in CI, compare
+   `read_fixed_width()` with it.
+2. **The NSFG against asciiSetupReader.** All 21 NSFG female
+   respondent and pregnancy files are read with both packages, and the
+   row counts, names, values, variable labels and value labels are
+   compared.
+3. **The NSFG against a `.dta` copy.** The same 21 reads are compared
+   with dtaparser's `read_dta()` on `.dta` files that pandas writes
+   from the same `.dat` files. For 2002 on, the layout and labels of
+   those files come from CDC's Stata dictionaries and label programs
+   (`.dct`, `.do`), a second description of each file by CDC. CDC
+   published no Stata programs for 1973 to 1995, so for those cycles
+   they come from the same SAS setups through a different parser.
+   Stata itself is not run.
+
+The two NSFG comparisons need CDC's files, which are not in this
+repository, so they run on a local copy and not in CI. The files that
+do each part:
 
 - `compat/fixed_width/make_fixed_width.R` writes a synthetic setup and
   data file in CDC's style from a fixed seed.
   `compat/fixed_width/expected_fixed_width.R` reads them with
-  asciiSetupReader and haven and writes
+  asciiSetupReader, makes the tagged NAs with haven, and writes
   `compat/expected/fixed_width.json`. Run both from the repository root.
 - `tests/testthat` checks the R package, including against that JSON
   file when run from a checkout.
 - `rust-tests/` holds the Rust tests of `src/rust/fixed_width`:
   `cd rust-tests && cargo test`.
-- `scripts/check-nsfg.R` compares `read_fixed_width()` with
-  asciiSetupReader on all 21 NSFG female respondent and pregnancy files.
-  It needs CDC's files, which are not in this repository; the script
-  says where to get them.
-- `tests/testthat/test-nsfg-cross-format.R` compares
-  `read_fixed_width()` on the same 21 files with dtaparser's
-  `read_dta()` on `.dta` files that dta-parser's `bench/nsfg/make.py`
-  makes from them with pandas: rows, keys, values, missing positions
+- `scripts/check-nsfg.R` runs the second comparison. It says where to
+  get CDC's files.
+- `tests/testthat/test-nsfg-cross-format.R` runs the third. The `.dta`
+  files come from dta-parser's `bench/nsfg/make.py`. It compares rows, keys, values, missing positions
   and every value label. It ignores the case of column names and label
   text, and allows a difference only where CDC's programs or the
   `.dta` storage type explain it (single-precision storage, a code

@@ -428,8 +428,13 @@ NULL
 #' `scripts/check-nsfg.R` in the GitHub repository compares
 #' `read_fixed_width()` with asciiSetupReader on all 21 files, and
 #' `tests/testthat/test-nsfg-cross-format.R` compares it with dtaparser's
-#' `read_dta()` on `.dta` files made separately, with pandas, from the
-#' same CDC files. Both need CDC's files and run only on a local copy.
+#' `read_dta()` on `.dta` files that pandas writes from the same `.dat`
+#' files. From 2002 on, those files take their layout and labels from
+#' CDC's Stata dictionaries and label programs (`.dct`, `.do`), a second
+#' description of each file by CDC; for 1973 to 1995, which have no Stata
+#' programs, they take them from the same SAS setups through a different
+#' parser. Stata itself is not run. Both checks need CDC's files and run
+#' only on a local copy.
 #'
 #' @seealso [read_fixed_width()], [datparser_missing]
 #' @name datparser_nsfg

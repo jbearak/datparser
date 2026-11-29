@@ -19,6 +19,11 @@ change reached the main branch.
   values, depend on every record the setup keeps, while a tagged NA
   makes a column double only when it is in the rows returned; columns
   count bytes; `RECFM=FB` works like `RECFM=F`.
+* The README's "Tests and the oracle" now summarizes the three
+  comparisons behind the reader. It, `?datparser` and `?datparser_nsfg`
+  say where the `.dta` files of the NSFG cross-format check get their
+  layout: CDC's Stata dictionaries for 2002 on, the SAS setups before
+  that.
 * `scripts/bench-fixed-width.R` times `read_fixed_width()` against
   asciiSetupReader and readr on a long and a wide file and measures
   peak memory; the README and `?datparser` give its results.
