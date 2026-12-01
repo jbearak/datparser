@@ -31,7 +31,7 @@ in the warning);
 \item \code{INPUT} reading a name twice (it keeps the first position and the
 last columns' values);
 \item \code{INPUT} reading two variables from ranges that run into each other,
-neither inside the other, such as 619-622 and 622-628, which usually
+neither inside the other, such as 1-4 and 4-7, which usually
 means a misprinted column in the setup (both are still read as
 given);
 \item numeric fields that are not numbers, read as \code{NA}, with how many

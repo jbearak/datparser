@@ -972,7 +972,7 @@ fn parse_setup(
 }
 
 /// Warn about each pair of variables whose last `INPUT` columns overlap
-/// with neither inside the other, such as 619-622 and 622-628: a range
+/// with neither inside the other, such as 1-4 and 4-7: a range
 /// that runs into its neighbour's is likely a typo. One range inside
 /// another is left alone, as setups do it on purpose: a record type read
 /// before the variable at its column, or a recode laid over its parts. A
