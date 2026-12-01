@@ -463,8 +463,36 @@ fn repeated_names_keep_the_first_position_and_the_last_columns() {
 
 #[test]
 fn overlapping_columns() {
-    let g = read("DATA; INPUT rec 1 MAR 1 AB 1-2;", "73\n", Recodes::Setup);
+    // The same columns, and a recode over its parts: no warning.
+    let g = read("DATA; INPUT rec 1 MAR 1 AB 1-2 B 2 C 3;", "735\n", Recodes::Setup);
     assert_eq!((g.nums("rec"), g.nums("MAR"), g.nums("AB")), (vec![Ok(7.0)], vec![Ok(7.0)], vec![Ok(73.0)]));
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn ranges_that_run_into_each_other_warn() {
+    // Q2 starts inside Q1, a misprint for 5-7. The warning reads both as
+    // given.
+    let g = read("DATA; INPUT Q1 1-4 Q2 4-7;", "1234567\n", Recodes::Setup);
+    assert_eq!((g.nums("Q1"), g.nums("Q2")), (vec![Ok(1234.0)], vec![Ok(4567.0)]));
+    let msg = "INPUT reads Q1 from columns 1-4 and Q2 from columns 4-7; they share column 4";
+    assert_eq!(g.warnings, [(WarningKind::OverlappingColumns, msg.to_string())]);
+    // Sharing several columns; several pairs, in column order.
+    let g = read("DATA; INPUT C 5-8 A 1-3 B 2-6;", "12345678\n", Recodes::Setup);
+    let msgs: Vec<&str> = g.warnings.iter().map(|w| w.1.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "INPUT reads A from columns 1-3 and B from columns 2-6; they share columns 2-3",
+            "INPUT reads B from columns 2-6 and C from columns 5-8; they share columns 5-6",
+        ]
+    );
+    // A name read twice is checked at its last columns.
+    let g = read("DATA; INPUT A 1-2 B 3-4 A 2-3;", "1234\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::DuplicateName, WarningKind::OverlappingColumns]);
+    assert_eq!(g.warnings[1].1, "INPUT reads A from columns 2-3 and B from columns 3-4; they share column 3");
+    let g = read("DATA; INPUT A 2-3 B 3-4 A 1-2;", "1234\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::DuplicateName]);
 }
 
 #[test]

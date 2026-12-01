@@ -1,3 +1,14 @@
+# datparser (development version)
+
+## New features
+
+* `read_fixed_width()` warns when `INPUT` reads two variables from
+  column ranges that run into each other with neither inside the other,
+  such as `F21_1CM 619-622` and `F22_1CM 622-628` in CDC's 1982 NSFG
+  respondent setup. Such a pair usually means a misprinted column. Both
+  are still read as given. A range wholly inside another, such as a
+  record type or a recode over its parts, gets no warning.
+
 # datparser 0.1.0
 
 The first release, 2026-11-29. Until 1.0.0, a version may change
