@@ -45,9 +45,9 @@ remotes::install_github("jbearak/datparser")
 ```
 
 Or install a release from the package repository on GitHub Pages,
-which has binaries for macOS (arm64) and Windows (x86_64) and the
-source package, so it needs no Rust toolchain. The repository holds
-the latest tagged release.
+which holds the latest tagged release: binaries for macOS (arm64) and
+Windows (x86_64), which need no Rust toolchain, and the source
+package.
 
 ```r
 install.packages("datparser", repos = c("https://jbearak.github.io/datparser", getOption("repos")))
