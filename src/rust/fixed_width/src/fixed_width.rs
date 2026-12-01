@@ -67,6 +67,9 @@ pub enum WarningKind {
     UnknownName,
     /// `INPUT` reads a name twice; the last spec gives the values.
     DuplicateName,
+    /// `INPUT` reads two variables from overlapping columns, neither
+    /// inside the other.
+    OverlappingColumns,
     /// Fields that are not numbers, read as `.`.
     NotANumber,
     /// Records shorter than the last column `INPUT` reads.
@@ -951,6 +954,7 @@ fn parse_setup(
             format!("INPUT reads {name} more than once; it keeps its first position and the values of its last columns"),
         );
     }
+    overlaps(&layout, warnings);
     for (loc, name, text) in labels {
         match layout.find(&name) {
             Some(k) => layout.vars[k].label = text,
@@ -965,6 +969,36 @@ fn parse_setup(
     }
     admit_commented(&mut layout)?;
     Ok(layout)
+}
+
+/// Warn about each pair of variables whose last `INPUT` columns overlap
+/// with neither inside the other, such as 1-4 and 4-7: a range
+/// that runs into its neighbour's is likely a typo. One range inside
+/// another is left alone, as setups do it on purpose: a record type read
+/// before the variable at its column, or a recode laid over its parts. A
+/// warning changes nothing read.
+fn overlaps(layout: &Layout, warnings: &mut Vec<FixedWidthWarning>) {
+    let mut spans: Vec<(usize, usize, &str)> =
+        layout.vars.iter().filter_map(|v| v.cols.map(|(a, b)| (a, b, v.name.as_str()))).collect();
+    spans.sort_by_key(|&(a, b, _)| (a, b));
+    for (i, &(a1, b1, n1)) in spans.iter().enumerate() {
+        // Sorted by start, a later span overlaps this one while it starts
+        // by `b1`, and straddles it if it also starts and ends later.
+        for &(a2, b2, n2) in spans[i + 1..].iter().take_while(|&&(a2, _, _)| a2 <= b1) {
+            if a1 < a2 && b1 < b2 {
+                warn(
+                    warnings,
+                    WarningKind::OverlappingColumns,
+                    format!("INPUT reads {n1} from {} and {n2} from {}; they share {}", cols(a1, b1), cols(a2, b2), cols(a2, b1)),
+                );
+            }
+        }
+    }
+}
+
+/// Columns `a`-`b` as warnings name them.
+fn cols(a: usize, b: usize) -> String {
+    if a == b { format!("column {a}") } else { format!("columns {a}-{b}") }
 }
 
 // ---------------------------------------------------------------------

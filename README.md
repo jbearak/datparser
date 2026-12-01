@@ -295,7 +295,7 @@ setups use. `?datparser_setup` has the full list.
 
 | Statement | Read as |
 |---|---|
-| `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap. |
+| `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap; two ranges that run into each other, neither inside the other, get a warning. |
 | `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. |
 | `IF cond THEN DELETE;` `ELSE INPUT ...;` | Record selection, before `skip` and `n_max` count. |
 | `IF cond THEN X = value;` | Runs: recodes as `recodes` says; other assignments under every mode, if the order rules allow them. |

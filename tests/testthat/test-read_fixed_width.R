@@ -280,3 +280,14 @@ test_that("a value label with stray quotes is read whole, with a warning", {
   df <- suppressWarnings(read_fixed_width(file.path(dir, "x.dat"), file.path(dir, "x.sas"), factors = FALSE))
   expect_match(attr(df, "warnings")[10], "^line 12: VALUE mf")
 })
+
+test_that("ranges that run into each other warn, and are read as given", {
+  f <- fw_files(c("DATA; INPUT Q1 1-4 Q2 4-7 Q 1-7 R 1;"), "1234567")
+  expect_warning(
+    df <- read_fixed_width(f[["data"]], f[["setup"]]),
+    "INPUT reads Q1 from columns 1-4 and Q2 from columns 4-7; they share column 4",
+    class = "datparser_fixed_width_warning"
+  )
+  expect_identical(attr(df, "warnings"), "INPUT reads Q1 from columns 1-4 and Q2 from columns 4-7; they share column 4")
+  expect_identical(c(df$Q1, df$Q2, df$R), c(1234L, 4567L, 1L))
+})

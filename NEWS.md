@@ -1,3 +1,14 @@
+# datparser (development version)
+
+## New features
+
+* `read_fixed_width()` warns when `INPUT` reads two variables from
+  column ranges that run into each other with neither inside the other,
+  such as `Q1 1-4` and `Q2 4-7`, which usually means a misprinted
+  column in the setup. Both are still read as given. A range wholly
+  inside another, such as a record type or a recode over its parts,
+  gets no warning.
+
 # datparser 0.1.0
 
 The first release, 2026-11-29. Until 1.0.0, a version may change

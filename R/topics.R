@@ -9,7 +9,7 @@
 #' @section Statements it reads:
 #' \describe{
 #' \item{`DATA`}{Starts the data step. `INPUT`, `IF` and assignments count only inside one. The step lasts until the next `PROC` or `DATA`; `RUN` does not end it.}
-#' \item{`INPUT name [$] start[-end] ...`}{Defines each variable and its columns, counted in bytes from 1. `$` makes a string. Columns may overlap. A trailing `@` is allowed. A name read twice keeps its first position and the last columns given, with a warning.}
+#' \item{`INPUT name [$] start[-end] ...`}{Defines each variable and its columns, counted in bytes from 1. `$` makes a string. Columns may overlap: one variable's columns may lie inside another's, as a recode over its parts does, but two ranges that run into each other, such as 1-4 and 4-7, get a warning. A trailing `@` is allowed. A name read twice keeps its first position and the last columns given, with a warning.}
 #' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`.}
 #' \item{`IF cond THEN DELETE;`}{Drops the records `cond` holds for, before `skip` and `n_max` count. May be followed by `ELSE INPUT ...;`, which defines more variables, as in `INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;`.}
 #' \item{`IF cond THEN X = value;`}{Sets `X` to a number, a quoted string, `.` or `.A` to `.Z` where `cond` holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which `recodes` controls ([datparser_missing]); every other one runs under every `recodes` mode, if the order rules below allow it.}
@@ -259,6 +259,10 @@ NULL
 #' - `LABEL`, `FORMAT` or `IF` naming a variable no `INPUT` defines;
 #' - `INPUT` reading a name twice (it keeps the first position and the
 #'   last columns' values);
+#' - `INPUT` reading two variables from ranges that run into each other,
+#'   neither inside the other, such as 1-4 and 4-7, which usually
+#'   means a misprinted column in the setup (both are still read as
+#'   given);
 #' - numeric fields that are not numbers, read as `NA`, with how many
 #'   and the first record;
 #' - records shorter than the last column `INPUT` reads (or than
