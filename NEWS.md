@@ -1,4 +1,6 @@
-# datparser (development version)
+# datparser 0.1.1
+
+Released 2026-12-01.
 
 ## New features
 
