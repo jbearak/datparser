@@ -110,7 +110,7 @@
   without a word.
 * A data file of millions of short lines, or a setup of millions of
   short statements or empty comments, takes far less memory: about 24
-  bytes per record rather than 50, and up to about 120 per byte of such
+  bytes per record rather than 50, and up to about 95 per byte of such
   a setup rather than up to 186. A setup of so many tokens that they do
   not fit in memory is an error rather than an abort that takes R down.
 * A data or setup file whose bytes cannot be held in memory is an

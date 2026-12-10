@@ -303,8 +303,9 @@ setups use. `?datparser_setup` has the full list.
 | `IF cond THEN X = value;` | Runs: recodes as `recodes` says; other assignments under every mode, if the order rules allow them. |
 | `X = INPUT(S, w.);` | A number made from the first `w` bytes of a string variable. |
 | `LABEL` | Variable labels. |
-| `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. The last `FORMAT` to name a variable decides its labels, as in SAS. |
+| `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. The last `FORMAT` to name a variable decides its labels, as in SAS. A width after a format's name (`yn8.`) is allowed. |
 | `RUN`, `QUIT` | End a `PROC` step, without a warning; they do not end the data step. |
+| `DATA` | Starts the data step. Every DATA step is read into one data set, so a `DATA` after an `INPUT` gets a warning. |
 | `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning (`TITLE = ...` and the like are assignments). |
 
 A condition compares an `INPUT` variable with a number, a quoted string
@@ -336,7 +337,9 @@ condition that reads a variable an earlier statement assigned.
 
 Columns count bytes. Setup and data files are read as UTF-8 when the
 whole file is valid UTF-8, and as Windows-1252 otherwise; the setup's
-text in conditions and assignments follows the data file's encoding.
+text in conditions and assignments follows the data file's encoding. A
+file of UTF-8 with a few other bytes is read as Windows-1252 whole, so
+its UTF-8 characters come out garbled; it gets a warning.
 
 ## Warnings and errors
 
@@ -350,7 +353,9 @@ setup's last column, names that `LABEL`, `FORMAT` or `IF` use but
 `INPUT` does not define, and a read that keeps no record. Those checks
 look at every record the setup keeps, not only the rows returned. The
 messages about the data come first, in the warning and the attribute,
-so that a setup with many warnings of its own cannot hide them.
+so that a setup with many warnings of its own cannot hide them. The
+attribute lists at most 1,000, and the setup's keep up to half of
+those places, so many about the data cannot hide the setup's either.
 
 ```r
 writeLines(c("DATA; INPUT ID 1-3 KIDS 4-5;", "KEEP ID KIDS;"), "keep.sas")

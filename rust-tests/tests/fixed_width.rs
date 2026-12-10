@@ -1746,6 +1746,12 @@ fn a_commented_format_block_leaves_the_data_step_open() {
     let g = read(setup, "13\n24\n", Recodes::Setup);
     assert_eq!(g.nums("A"), [Ok(3.0)]);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    // Each block is read in the step it interrupts, so a FORMAT in a
+    // second block is not taken for part of the first's PROC step.
+    let setup = "DATA; INPUT X 1; /* PROC FORMAT; VALUE f 1='one'; */ /* FORMAT X f.; */";
+    let g = read(setup, "1\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("1".into(), "one".into())]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }
 
 #[test]
@@ -1806,11 +1812,11 @@ fn a_file_of_utf8_and_other_bytes_is_warned_about() {
     let setup = b"/* caf\xe9 */\nDATA; INPUT S $ 1-2 X 3;\nIF S = '\xc3\xa9' THEN X = .;";
     let g = try_read_bytes(&[setup], "\u{e9}1\n".as_bytes(), Recodes::Setup, true).unwrap();
     assert_eq!(g.kinds(), [WarningKind::NotAllUtf8], "{:?}", g.warnings);
-    assert!(g.warnings[0].1.starts_with("setup line 3: the setup is not all UTF-8"), "{:?}", g.warnings);
+    assert!(g.warnings[0].1.starts_with("setup line 3: not all UTF-8, so read as Windows-1252"), "{:?}", g.warnings);
     // The same of the data file.
     let g = try_read_bytes(&[b"DATA; INPUT S $ 1-2;"], b"ab\n\xc3\xa9\n\xe9x\n", Recodes::Setup, true).unwrap();
     assert_eq!(g.kinds(), [WarningKind::NotAllUtf8], "{:?}", g.warnings);
-    assert!(g.warnings[0].1.contains("from line 2 on"), "{:?}", g.warnings);
+    assert!(g.warnings[0].1.starts_with("data line 2: not all UTF-8"), "{:?}", g.warnings);
     // A file of Windows-1252 alone is no warning.
     let g = try_read_bytes(&[b"/* caf\xe9 */ DATA; INPUT S $ 1-2;"], b"\xe9a\n", Recodes::Setup, true).unwrap();
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
@@ -1823,6 +1829,9 @@ fn a_format_with_a_width_keeps_its_labels() {
     // A setup's own name ending in a digit is its own.
     let g = read("PROC FORMAT; VALUE yn 1='yes'; VALUE yn8 1='ja'; DATA; INPUT B 1; FORMAT B yn8.;", "1\n", Recodes::Setup);
     assert_eq!(g.value_labels("B"), [("1".into(), "ja".into())]);
+    // Even when it has no label Stata can hold.
+    let g = read("PROC FORMAT; VALUE yn 1='yes'; VALUE yn8 1-5='r'; DATA; INPUT B 1; FORMAT B yn8.;", "1\n", Recodes::Setup);
+    assert_eq!(g.set_of[g.k("B")], "");
 }
 
 #[test]

@@ -286,9 +286,7 @@ impl FixedWidthSetup {
         for (k, s) in setups.iter().enumerate() {
             if let Some(line) = utf8_in_other_bytes(s.strip_prefix(BOM).unwrap_or(s)) {
                 let loc = Loc { file: (setups.len() > 1).then_some(k + 1), line };
-                let message = format!(
-                    "setup {loc}: the setup is not all UTF-8, so all of it was read as Windows-1252, and its UTF-8 characters, from this line's on, read as others"
-                );
+                let message = format!("setup {loc}: not all UTF-8, so read as Windows-1252: UTF-8 text from here on is garbled");
                 warn(&mut warnings, WarningKind::NotAllUtf8, message);
             }
         }
@@ -351,9 +349,7 @@ impl<'d> FixedWidth<'d> {
         if !utf8 {
             layout.encode_text(&mut warnings)?;
             if let Some(line) = utf8_in_other_bytes(data.strip_prefix(BOM).unwrap_or(&data)) {
-                let message = format!(
-                    "the data file is not all UTF-8, so all of it was read as Windows-1252, and its UTF-8 characters, from line {line} on, read as others"
-                );
+                let message = format!("data line {line}: not all UTF-8, so read as Windows-1252: UTF-8 text from here on is garbled");
                 warn(&mut data_warnings, WarningKind::NotAllUtf8, message);
             }
         }
@@ -652,8 +648,9 @@ struct Statement {
     toks: Vec<Tok>,
     /// Each token's place, in step with `toks`.
     spans: Vec<Span>,
-    /// Read from a block comment that `commented_formats` reads as code.
-    commented: bool,
+    /// For a statement read from a block comment that
+    /// `commented_formats` reads as code, where the comment ends.
+    comment: Option<usize>,
 }
 
 impl Statement {
@@ -774,7 +771,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 t.shrink_to_fit();
                 sp.shrink_to_fit();
                 room(&mut out)?;
-                out.push(Item::Statement(Statement { loc, toks: t, spans: sp, commented: close.is_some() }));
+                out.push(Item::Statement(Statement { loc, toks: t, spans: sp, comment: close }));
             }
             i += 1;
         } else {
@@ -800,7 +797,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         }
     }
     if !toks.is_empty() {
-        out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, commented: false }));
+        out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, comment: None }));
     }
     Ok(out)
 }
@@ -818,7 +815,7 @@ fn push_comment(out: &mut Vec<Item>, unit: Unit) -> Result<()> {
 
 /// Room in `v` for one more, or an error: a setup of tens of megabytes
 /// of tokens would otherwise ask for more memory than there is and abort
-/// R. A one-byte token takes up to about 120 bytes, so a setup of them
+/// R. A one-byte token takes up to about 95 bytes, so a setup of them
 /// takes up to about that many times its size.
 fn room<T>(v: &mut Vec<T>) -> Result<()> {
     if v.len() == v.capacity() {
@@ -890,7 +887,7 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
         } else if !toks.is_empty() {
             toks.shrink_to_fit();
             spans.shrink_to_fit();
-            pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans, commented: false }));
+            pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans, comment: None }));
         }
         line_at += b[a..stop].iter().filter(|&&c| c == b'\n').count();
         a = stop + 1;
@@ -1239,12 +1236,22 @@ fn parse_setup(
     // the comment is in the step it interrupted, as SAS, which never
     // reads it, would have it.
     let mut before_comment: Option<[bool; 6]> = None;
+    // The block comment being read as code, by its file and where it
+    // ends.
+    let mut block: Option<(Option<usize>, usize)> = None;
     for item in &items {
-        let commented = matches!(item, Item::Statement(st) if st.commented);
-        if commented {
-            before_comment.get_or_insert([in_format, in_data, in_other_proc, step_input, after_delete, held]);
-        } else if let Some(state) = before_comment.take() {
-            [in_format, in_data, in_other_proc, step_input, after_delete, held] = state;
+        let comment = match item {
+            Item::Statement(st) => st.comment.map(|end| (st.loc.file, end)),
+            Item::Comment(_) => None,
+        };
+        if comment != block {
+            if let Some(state) = before_comment.take() {
+                [in_format, in_data, in_other_proc, step_input, after_delete, held] = state;
+            }
+            if comment.is_some() {
+                before_comment = Some([in_format, in_data, in_other_proc, step_input, after_delete, held]);
+            }
+            block = comment;
         }
         let st = match item {
             Item::Statement(st) => st,
