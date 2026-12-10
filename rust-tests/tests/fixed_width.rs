@@ -1598,3 +1598,13 @@ fn a_long_name_in_a_commented_format_is_an_error_not_a_comment() {
     let g = read(&format!("/* see {}; */ DATA; INPUT X 1;", "W".repeat(40)), "1\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(1.0)]);
 }
+
+#[test]
+fn a_commented_format_with_a_long_name_is_classified_without_copies() {
+    // Told from prose by its statement alone, which once copied the
+    // format name per variable: 20,000 variables and a 200,000-byte name
+    // took 4 GB. Read as code, the long name is refused.
+    let vars = vec!["X"; 20_000].join(" ");
+    let e = err(&format!("DATA; INPUT X 1;\n/* FORMAT {vars} {}.; */", "F".repeat(200_000)), "1\n");
+    assert!(e.contains("is longer than 32 characters"), "{e}");
+}

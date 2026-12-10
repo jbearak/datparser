@@ -90,10 +90,10 @@ test_that("a FIFO or a device is refused, not read until R hangs", {
   skip_if(system2("mkfifo", shQuote(fifo)) != 0, "no mkfifo")
   # In a fresh R with a time limit: a FIFO that is read would block.
   out <- fresh_r(sprintf(
-    'for (p in list(c("%1$s", "%2$s"), c("%3$s", "%1$s"), c("/dev/null", "%2$s"))) {
+    'for (p in list(c(%1$s, %2$s), c(%3$s, %1$s), c("/dev/null", %2$s))) {
        cat(tryCatch({datparser::read_fixed_width(p[1], p[2]); "read"}, error = conditionMessage), "\n")
      }',
-    fifo, f[["setup"]], f[["data"]]
+    encodeString(fifo, quote = '"'), encodeString(f[["setup"]], quote = '"'), encodeString(f[["data"]], quote = '"')
   ), timeout = 60)
   expect_identical(sum(grepl("not a regular file", out)), 3L, info = paste(out, collapse = "\n"))
 })

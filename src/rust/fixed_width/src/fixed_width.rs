@@ -778,8 +778,8 @@ fn commented_format(body: &str) -> bool {
             !values.is_empty() && values.iter().all(|s| s.toks[0].is_word("VALUE"))
         }
         [format] if format.toks[0].is_word("FORMAT") => {
-            let mut pairs = Vec::new();
-            parse_format(format, &mut pairs).is_ok() && !pairs.is_empty()
+            let mut any = false;
+            format_pairs(format, |_, _| any = true).is_ok() && any
         }
         _ => false,
     }
@@ -1630,14 +1630,21 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `FORMAT names fmt. names fmt. ...`. Formats are kept by lower-case
 /// name; ones no `VALUE` defines are ignored later.
 fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
+    format_pairs(st, |n, f| out.push((st.loc, n.to_string(), f.to_ascii_lowercase())))
+}
+
+/// `FORMAT`'s pairs of a variable and the format it is given, each to
+/// `each`, copying nothing: a comment is classified by this before its
+/// names' lengths are checked.
+fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, &'t str)) -> Result<()> {
     let t = &st.toks;
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
     let mut i = 1;
     while i < t.len() {
         match (&t[i], t.get(i + 1)) {
             (Tok::Word(f), Some(Tok::Missing(SYSTEM))) => {
                 for n in names.drain(..) {
-                    out.push((st.loc, n, f.to_ascii_lowercase()));
+                    each(n, f);
                 }
                 i += 2;
             }
@@ -1652,7 +1659,7 @@ fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, String)>) -> Result<
                 i += 1 + t.get(i + 1).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
             (Tok::Word(n), _) => {
-                names.push(n.clone());
+                names.push(n);
                 i += 1;
             }
             (other, _) => return Err(st.error(&format!("FORMAT: unexpected {}", other.show()))),
