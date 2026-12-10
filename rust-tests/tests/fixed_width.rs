@@ -1988,12 +1988,15 @@ fn a_macro_definition_is_an_error() {
         // SAS runs macro statements inside a `*` comment.
         "DATA; INPUT X 1; * begin %macro m; IF X=1 THEN X=9; %mend m; ; RUN;",
         "DATA; INPUT X 1; * begin % Macro m; IF X=1 THEN X=9; %mend m; ; RUN;",
+        // A macro comment's end may hide in a block comment.
+        "DATA; INPUT X 1; %* Block comments start with /*; /* separator */ %macro m; IF X=1 THEN X=9; %mend; RUN;",
+        "DATA; INPUT X 1; % * %macro m; IF X=1 THEN X=9; %mend; RUN;",
     ] {
         let e = err(setup, "1\n");
         assert!(e.contains("macro definitions are not supported"), "{e}");
     }
-    // A macro comment, or one in a block comment, is no definition.
-    for setup in ["DATA; INPUT X 1; %* Example of %macro syntax; RUN;", "DATA; INPUT X 1; /* * %macro m; */", "DATA; INPUT X 1; * %macros;"] {
+    // One in a block comment is no definition.
+    for setup in ["DATA; INPUT X 1; /* * %macro m; */", "DATA; INPUT X 1; * %macros;"] {
         assert_eq!(read(setup, "1\n", Recodes::Setup).nums("X"), [Ok(1.0)], "{setup}");
     }
     // A macro call alone is skipped with a warning, as before.

@@ -1357,9 +1357,9 @@ fn parse_setup(
         // A macro definition's statements run only where it is called,
         // and where it ends depends on macro comments and quoting that
         // the reader does not follow: it is not read.
-        // `%* ...;` is a macro comment.
-        let macro_comment = st.toks[0].is_sym("%") && st.toks.get(1).is_some_and(|t| t.is_sym("*"));
-        if !macro_comment && st.toks.windows(2).any(|w| w[0].is_sym("%") && w[1].is_word("MACRO")) {
+        // Even in a `%* ...;` macro comment: where one ends depends on
+        // block comments and quotes the reader does not follow.
+        if st.toks.windows(2).any(|w| w[0].is_sym("%") && w[1].is_word("MACRO")) {
             return Err(st.error("%MACRO: macro definitions are not supported"));
         }
         let was_after_delete = std::mem::take(&mut after_delete);
