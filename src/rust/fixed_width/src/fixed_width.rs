@@ -1189,6 +1189,8 @@ struct Layout {
     format_names: HashSet<String>,
     lrecl: Option<usize>,
     fixed: bool,
+    /// An `INFILE` has set `fixed` and `lrecl`.
+    infile: bool,
     /// Conditions under which a record is dropped.
     deletes: Vec<Cond>,
     assigns: Vec<Assign>,
@@ -1389,7 +1391,7 @@ fn parse_setup(
             continue;
         }
         match head.as_str() {
-            "INFILE" => parse_infile(st, &mut layout, warnings)?,
+            "INFILE" => parse_infile(st, &mut layout, saw_input, warnings)?,
             "INPUT" => {
                 if step_input && !held {
                     warn_unheld(st, warnings);
@@ -1454,6 +1456,15 @@ fn parse_setup(
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
             f.truncate(f.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+        }
+        // SAS's lists of every variable, or every numeric or string one:
+        // `FORMAT _ALL_;` takes every variable's labels away.
+        let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().position(|l| name.eq_ignore_ascii_case(l));
+        if let Some(which) = list.filter(|_| layout.find(&name).is_none()) {
+            for v in layout.vars.iter_mut().filter(|v| which == 0 || v.is_str == (which == 2)) {
+                v.format = fmt.clone();
+            }
+            continue;
         }
         match layout.find(&name) {
             Some(k) => layout.vars[k].format = fmt,
@@ -1779,6 +1790,7 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         let entry = match key {
             [Tok::Num(n)] => integer_key(n, false),
             [Tok::Sym(m), Tok::Num(n)] if m == "-" => integer_key(n, true),
+            [Tok::Sym(p), Tok::Num(n)] if p == "+" => integer_key(n, false),
             [Tok::Missing(c)] if *c > SYSTEM => Some(ValueLabel { value: f64::NAN, missing: *c, text: text.clone() }),
             _ => None,
         };
@@ -1820,8 +1832,9 @@ fn integer_key(n: &str, negative: bool) -> Option<ValueLabel> {
         .then(|| ValueLabel { value: v, missing: NOT_MISSING, text: String::new() })
 }
 
-fn parse_infile(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
+fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
     let t = &st.toks;
+    let (mut fixed, mut lrecl) = (false, None);
     for i in 1..t.len() {
         // Options that change which records, or which bytes of them,
         // hold the values: the reader reads every line by column.
@@ -1841,18 +1854,31 @@ fn parse_infile(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWid
                     if l > MAX_COLUMN {
                         return Err(st.error(&format!("LRECL={l} is more than {MAX_COLUMN}")));
                     }
-                    layout.lrecl = Some(l);
+                    lrecl = Some(l);
                 }
                 _ => return Err(st.error("LRECL is not a whole number")),
             }
         }
         if t[i].is_word("RECFM") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
-            layout.fixed = t.get(i + 2).is_some_and(|x| x.is_word("F") || x.is_word("FB"));
+            fixed = t.get(i + 2).is_some_and(|x| x.is_word("F") || x.is_word("FB"));
         }
     }
-    if layout.fixed && layout.lrecl.is_none() {
+    if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
+    // One data file is read, with one record layout: a second INFILE
+    // without the first's options kept them, and read other records.
+    if layout.infile {
+        if (fixed, lrecl) != (layout.fixed, layout.lrecl) {
+            return Err(st.error("this INFILE's RECFM or LRECL differs from an earlier INFILE's; one data file is read, with one record layout"));
+        }
+        return Ok(());
+    }
+    if after_input && (fixed || lrecl.is_some()) {
+        let message = format!("{}: INFILE comes after INPUT; its RECFM and LRECL apply to every record read", st.loc);
+        warn(warnings, WarningKind::SkippedStatement, message);
+    }
+    (layout.infile, layout.fixed, layout.lrecl) = (true, fixed, lrecl);
     Ok(())
 }
 
@@ -1960,8 +1986,9 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
 /// the index of the string that ends it. The string at `i` is followed by
 /// words and strings, the last a string, up to the next `name =`, the
 /// statement's end or the end of the string's line. Words and strings
-/// that are all `name 'text'` pairs naming variables already defined are
-/// labels without `=` instead (CDC's 1995 `STRTL069 'AG8 ...'`).
+/// that are all `name 'text'` pairs, one or more naming a variable
+/// already defined, are labels without `=` instead (CDC's 1995
+/// `STRTL069 'AG8 ...'`).
 ///
 /// A string before `plain_until` has no stray quotes. When the answer is
 /// no, it is no for every later string before where the search stopped,
@@ -1982,8 +2009,12 @@ fn stray_quotes(st: &Statement, i: usize, layout: &Layout, plain_until: &mut usi
         j += 1;
     }
     let rest = &t[i + 1..j];
+    // Pairs of which one names a variable are labels: one name not
+    // defined made the line one label, and the rest lost theirs. The
+    // name not defined is warned about like any other.
     let labels = rest.len() % 2 == 0
-        && rest.chunks(2).all(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some()) && matches!(p[1], Tok::Str(_)));
+        && rest.chunks(2).all(|p| matches!(p[0], Tok::Word(_)) && matches!(p[1], Tok::Str(_)))
+        && rest.chunks(2).any(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some()));
     if !matches!(rest.last(), Some(Tok::Str(_))) || labels {
         *plain_until = j;
         return None;
@@ -2047,6 +2078,14 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
             (Tok::Word(f), Some(Tok::Missing(SYSTEM))) => {
                 for n in names.drain(..) {
                     each(n, Pair::Value(f));
+                }
+                i += 2;
+            }
+            // `COMMA8.2`: a SAS format with decimals, not a name `COMMA8`
+            // and a format `.2`.
+            (Tok::Word(_), Some(Tok::Num(d))) if d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start => {
+                for n in names.drain(..) {
+                    each(n, Pair::Other);
                 }
                 i += 2;
             }
@@ -2842,7 +2881,8 @@ impl Program {
             if let Step::Set { cond, value } = step {
                 if self.test(data, rec, cond, Some((k, Val::Str(v)))) {
                     v = match value {
-                        Const::Str(s) => s.trim_ascii(),
+                        // Leading blanks stay, as the text it is compared with keeps them.
+                        Const::Str(s) => s.trim_ascii_end(),
                         _ => b"",
                     };
                 }
@@ -2958,7 +2998,12 @@ impl Program {
                     Step::Set { .. } => {}
                 }
             }
-            let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>()));
+            // Codes a statement after their recode sets again: a record
+            // can still hold them, so they keep their own label too.
+            let mut again: Vec<u64> = recoded.iter().map(|&(x, _)| code_key(x)).filter(|c| !done.contains(c)).collect();
+            again.sort_unstable();
+            again.dedup();
+            let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>(), again.clone()));
             if let Some(&set) = key.as_ref().and_then(|key| memo.get(key)) {
                 of[k] = set;
             } else {
@@ -2967,7 +3012,7 @@ impl Program {
                     Some((name, _)) => name.clone(),
                     None => var.name.clone(),
                 };
-                let labels = derived_labels(original.map_or(&[][..], |o| o.1.as_slice()), &recoded);
+                let labels = derived_labels(original.map_or(&[][..], |o| o.1.as_slice()), &recoded, &again);
                 let set = if labels.is_empty() {
                     None
                 } else {
@@ -3031,10 +3076,10 @@ impl Program {
     }
 }
 
-/// A format's name (lower case) and a list of recoded codes (by
-/// [`code_key`]) with the letters they become: what a variable's set
-/// follows from.
-type SetKey = (String, Vec<(u64, u8)>);
+/// A format's name (lower case), a list of recoded codes (by
+/// [`code_key`]) with the letters they become, and those of them a later
+/// statement sets again: what a variable's set follows from.
+type SetKey = (String, Vec<(u64, u8)>, Vec<u64>);
 
 /// Codes a recode sends to one letter: the letter, each code with its
 /// text, and the codes' keys.
@@ -3042,8 +3087,9 @@ type Moved = (u8, Vec<(f64, String)>, HashSet<u64>);
 
 /// A variable's value labels: those of its format, `original`, with each
 /// code a recode sends to a letter moved to that letter (its text joined
-/// with others sent there), and each sent to `.` dropped.
-fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)]) -> Vec<ValueLabel> {
+/// with others sent there), and each sent to `.` dropped. A code in
+/// `again`, which a later statement sets again, keeps its label as well.
+fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)], again: &[u64]) -> Vec<ValueLabel> {
     let mut labels: Vec<ValueLabel> = original.to_vec();
     if recoded.is_empty() {
         return labels;
@@ -3069,7 +3115,8 @@ fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)]) -> Vec<ValueLa
         }
     }
     let recoded_keys: HashSet<u64> = recoded.iter().map(|&(x, _)| code_key(x)).collect();
-    labels.retain(|l| l.missing != 0 || !recoded_keys.contains(&code_key(l.value)));
+    let again: HashSet<u64> = again.iter().copied().collect();
+    labels.retain(|l| l.missing != 0 || !recoded_keys.contains(&code_key(l.value)) || again.contains(&code_key(l.value)));
     for (m, mut texts, _) in moved {
         texts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut text: Vec<String> = labels.iter().filter(|l| l.missing == m).map(|l| l.text.clone()).collect();
