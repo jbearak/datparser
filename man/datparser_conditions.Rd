@@ -47,7 +47,7 @@ means the data file is not the one the setup describes;
 \item a variable or value label holding a NUL byte, which R's strings end
 at;
 \item \code{DATA} data set options, \code{INFILE} options and \code{FILENAME} record
-options that are ignored, \verb{RUN CANCEL}, macro definitions, and
+options that are ignored, \verb{RUN CANCEL}, and
 an \code{INPUT} that SAS would read from the next record.
 }
 

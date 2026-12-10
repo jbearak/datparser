@@ -19,7 +19,6 @@
 #' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away. `_ALL_`, `_NUMERIC_` and `_CHARACTER_` stand for every variable, every numeric one and every string one, so `FORMAT _ALL_;` takes every variable's labels away.}
 #' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step. `RUN CANCEL;` is read as `RUN;`, with a warning: the step is still read.}
 #' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning; a `FILENAME` with `RECFM` or `LRECL` gets a warning, as records are read as `INFILE` gives them.}
-#' \item{`%MACRO name; ... %MEND;`}{Skipped with a warning, with every statement up to its `%MEND`: SAS runs a macro's statements only where the macro is called. `%MEND` ends it wherever it falls. A definition that quotes text with `%STR`, `%NRSTR` or another macro quoting function is an error, as the quoted text may hide where it ends.}
 #' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
 #' }
 #'
@@ -85,8 +84,8 @@
 #'   number of `RECFM=F` records;
 #' - has inline data (`DATALINES`, `CARDS`, `LINES` or their `4` forms)
 #'   in the DATA step, whose lines are data, not statements;
-#' - has a macro definition that quotes text with `%STR`, `%NRSTR` or
-#'   another macro quoting function;
+#' - has a macro definition (`%MACRO`), whose statements SAS runs only
+#'   where the macro is called;
 #' - has a second `INFILE` whose records differ from the first's:
 #'   fixed-length (`RECFM=F` or `FB`) rather than lines, or another
 #'   `LRECL` (one data file is read, with one record layout);
@@ -321,7 +320,7 @@ NULL
 #' - a variable or value label holding a NUL byte, which R's strings end
 #'   at;
 #' - `DATA` data set options, `INFILE` options and `FILENAME` record
-#'   options that are ignored, `RUN CANCEL`, macro definitions, and
+#'   options that are ignored, `RUN CANCEL`, and
 #'   an `INPUT` that SAS would read from the next record.
 #'
 #' The messages about the data (fields that are not numbers, hold a NUL

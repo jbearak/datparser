@@ -1303,9 +1303,6 @@ fn parse_setup(
     // The block comment being read as code, by its file and where it
     // ends.
     let mut block: Option<(Option<usize>, usize)> = None;
-    // How deep in macro definitions (`%MACRO` to `%MEND`) the statement
-    // is: SAS runs a macro's statements only where it is called.
-    let mut in_macro = 0usize;
     for item in &items {
         let comment = match item {
             Item::Statement(st) => st.comment.map(|end| (st.loc.file, end)),
@@ -1325,7 +1322,7 @@ fn parse_setup(
             // A comment changes no state, so `ELSE INPUT` still follows
             // its `IF ... THEN DELETE` across one.
             Item::Comment(unit) => {
-                if in_data && step_input && in_macro == 0 {
+                if in_data && step_input {
                     commented_unit(unit, &mut layout);
                 }
                 continue;
@@ -1338,37 +1335,11 @@ fn parse_setup(
             Tok::Word(w) if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) => w.to_ascii_uppercase(),
             _ => String::new(),
         };
-        let starts_macro = st.toks[0].is_sym("%") && st.toks.get(1).is_some_and(|t| t.is_word("MACRO"));
-        if starts_macro || in_macro > 0 {
-            if in_macro == 0 {
-                let name = match st.toks.get(2) {
-                    Some(Tok::Word(w)) => format!(" {w}"),
-                    _ => String::new(),
-                };
-                let message = format!("{}: skipped the definition of macro{name}, up to its %MEND: a macro runs only where it is called", st.loc);
-                warn(warnings, WarningKind::SkippedStatement, message);
-            }
-            // A macro's text need not end at a `;`, so `%MACRO` and `%MEND`
-            // count wherever they are; the rest of a `%MEND` is its name.
-            for w in st.toks.windows(2).filter(|w| w[0].is_sym("%")) {
-                let Tok::Word(word) = &w[1] else { continue };
-                match word.to_ascii_uppercase().as_str() {
-                    "MACRO" => in_macro += 1,
-                    "MEND" => {
-                        in_macro -= 1;
-                        if in_macro == 0 {
-                            break;
-                        }
-                    }
-                    // Quoted text may hold a `%MEND` or a `;` that does not
-                    // end the definition, which the reader cannot tell.
-                    "STR" | "NRSTR" | "QUOTE" | "NRQUOTE" | "BQUOTE" | "NRBQUOTE" | "SUPERQ" => {
-                        return Err(st.error(&format!("a macro definition quotes text with %{word}, which may hide where it ends; it is not read")));
-                    }
-                    _ => {}
-                }
-            }
-            continue;
+        // A macro definition's statements run only where it is called,
+        // and where it ends depends on macro comments and quoting that
+        // the reader does not follow: it is not read.
+        if st.toks.windows(2).any(|w| w[0].is_sym("%") && w[1].is_word("MACRO")) {
+            return Err(st.error("%MACRO: macro definitions are not supported"));
         }
         let was_after_delete = std::mem::take(&mut after_delete);
         match head.as_str() {

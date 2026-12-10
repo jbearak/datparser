@@ -1977,20 +1977,22 @@ fn run_cancel_is_said_to_be_read_as_run() {
 }
 
 #[test]
-fn a_macro_definition_is_not_run() {
-    // The statements between %MACRO and %MEND were read as the step's.
-    let g = read("DATA; INPUT X 1;\n%macro unused;\nIF X=1 THEN X=9;\n%mend;\nIF X=2 THEN X=8;", "1\n2\n", Recodes::Setup);
-    assert_eq!(g.nums("X"), [Ok(1.0), Ok(8.0)]);
-    assert!(g.warnings.iter().any(|w| w.1.contains("skipped the definition of macro unused")), "{:?}", g.warnings);
-    // Nested definitions end at their own %MEND.
-    let g = read("DATA; INPUT X 1;\n%MACRO a; %MACRO b; X=7; %MEND b; X=9; %MEND a;", "1\n", Recodes::Setup);
+fn a_macro_definition_is_an_error() {
+    // The statements between %MACRO and %MEND were read as the step's,
+    // and where a definition ends depends on macro comments and quoting.
+    for setup in [
+        "DATA; INPUT X 1;\n%macro unused;\nIF X=1 THEN X=9;\n%mend;",
+        "DATA; INPUT X 1; %macro m; * comment %mend m; IF X=1 THEN X=8;",
+        "DATA; INPUT X 1; %macro m; %* Example: %mend; IF X=1 THEN X=9; %mend m;",
+        "DATA; INPUT X 1; X = 1 %MACRO m;",
+    ] {
+        let e = err(setup, "1\n");
+        assert!(e.contains("macro definitions are not supported"), "{e}");
+    }
+    // A macro call alone is skipped with a warning, as before.
+    let g = read("DATA; INPUT X 1; %unused;", "1\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(1.0)]);
-    // %MEND need not start a statement.
-    let g = read("DATA; INPUT X 1; %macro cols; X Y %mend cols; IF X=1 THEN X=8;", "1\n", Recodes::Setup);
-    assert_eq!(g.nums("X"), [Ok(8.0)]);
-    // Quoted text could hide where the definition ends.
-    let e = err("DATA; INPUT X 1; %macro m; %let t=%nrstr(;%mend;); IF X=1 THEN X=9; %mend;", "1\n");
-    assert!(e.contains("quotes text with %nrstr"), "{e}");
+    assert!(g.warnings.iter().any(|w| w.1.contains("skipped line 1: % unused;")), "{:?}", g.warnings);
 }
 
 #[test]
