@@ -1154,11 +1154,7 @@ fn parse_setup(
             "INFILE" => parse_infile(st, &mut layout, warnings)?,
             "INPUT" => {
                 if step_input && !held {
-                    warn(
-                        warnings,
-                        WarningKind::SkippedStatement,
-                        format!("{}: this INPUT reads the same record as the one before, which has no trailing @; SAS would read the next record", st.loc),
-                    );
+                    warn_unheld(st, warnings);
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
                 parse_input(st, &st.toks[1..], &mut layout, &mut duplicates, &mut seen)?;
@@ -1166,6 +1162,9 @@ fn parse_setup(
                 step_input = true;
             }
             "ELSE" if was_after_delete && st.toks.get(1).is_some_and(|t| t.is_word("INPUT")) => {
+                if step_input && !held {
+                    warn_unheld(st, warnings);
+                }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
                 parse_input(st, &st.toks[2..], &mut layout, &mut duplicates, &mut seen)?;
                 step_input = true;
@@ -1216,6 +1215,13 @@ fn parse_setup(
     nul_in_labels(&layout, warnings);
     admit_commented(&mut layout)?;
     Ok(layout)
+}
+
+/// Warn that `INPUT` reads the record of an `INPUT` before it that did
+/// not hold it with `@`, where SAS would read the next record.
+fn warn_unheld(st: &Statement, warnings: &mut Vec<FixedWidthWarning>) {
+    let message = format!("{}: this INPUT reads the same record as the one before, which has no trailing @; SAS would read the next record", st.loc);
+    warn(warnings, WarningKind::SkippedStatement, message);
 }
 
 /// Warn about each label that holds a NUL byte: R's strings end there,
@@ -1564,7 +1570,8 @@ fn parse_infile(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWid
         // Options that change which records, or which bytes of them,
         // hold the values: the reader reads every line by column.
         let changes = ["FIRSTOBS", "OBS", "DLM", "DLMSTR", "DELIMITER", "DSD"];
-        if let Some(opt) = changes.iter().find(|o| t[i].is_word(o)) {
+        // The first token names the file, which may be any word.
+        if let Some(opt) = changes.iter().find(|o| i > 1 && t[i].is_word(o)) {
             warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's {opt} is ignored; every record is read, by column", st.loc));
         }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
@@ -2793,7 +2800,7 @@ impl LabelKey {
 
 fn number_text(x: f64) -> String {
     // Past 2^63 the cast would saturate; such a number prints whole anyway.
-    if x.fract() == 0.0 && x.abs() < 9.2e18 {
+    if x.fract() == 0.0 && x.abs() < 9_223_372_036_854_775_808.0 {
         format!("{}", x as i64)
     } else {
         format!("{x}")
@@ -2948,5 +2955,13 @@ mod tests {
                 assert_eq!(lens.bytes(a, b), want, "{a}-{b}");
             }
         }
+    }
+
+    #[test]
+    fn whole_numbers_print_whole() {
+        assert_eq!(number_text(9223372036854774784.0), "9223372036854774784");
+        assert_eq!(number_text(1e20), "100000000000000000000");
+        assert_eq!(number_text(-0.0), "0");
+        assert_eq!(number_text(1.5), "1.5");
     }
 }

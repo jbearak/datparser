@@ -54,8 +54,8 @@
   short statements or empty comments, takes far less memory: about 24
   bytes per record rather than 50, and 66 per byte of such a setup
   rather than up to 186.
-* A data or setup file too large for memory is an error rather than an
-  abort that takes R down.
+* A data or setup file whose bytes cannot be held in memory is an
+  error rather than an abort that takes R down.
 * Messages escape the characters that show as nothing or break a line
   (zero-width spaces and joiners, the line and paragraph separators,
   tag characters), as they did control characters.

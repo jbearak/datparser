@@ -1712,6 +1712,10 @@ fn options_that_change_the_records_read_are_warned_about() {
     // A second INPUT reads the same record, though SAS would read the next.
     let g = read("DATA; INPUT A 1; INPUT B 1;", "1\n", Recodes::Setup);
     assert!(g.warnings[0].1.contains("reads the same record as the one before"), "{:?}", g.warnings);
+    let g = read("DATA; INPUT T 1; IF T = 2 THEN DELETE; ELSE INPUT A 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings[0].1.contains("reads the same record as the one before"), "{:?}", g.warnings);
+    // DSD in the file's place is the file.
+    assert!(read("DATA; INFILE DSD; INPUT A 1;", "1\n", Recodes::Setup).warnings.is_empty());
     // Held with `@`, as record selection does, it is no warning.
     let g = read("DATA; INPUT T 1 @; IF T = 2 THEN DELETE; ELSE INPUT A 1;", "1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
