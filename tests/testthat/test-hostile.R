@@ -152,6 +152,13 @@ test_that("the setup's text is compared and assigned in a Windows-1252 data file
   # match a field of three other characters.
   f <- hostile_files(utf8("DATA; INPUT S $ 1-3 X 4;\nIF S = '\u4e2d' THEN X = 9;"), as.raw(c(0xe4, 0xb8, 0xad, 0x31, 0x0a, 0xe9)))
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "has a character that Windows-1252")
+  # A commented recode with such text is skipped, as a commented rule
+  # never makes a read fail.
+  f <- hostile_files(utf8("DATA; INPUT S $ 1-3 X 4;\n/* IF S = '\u4e2d' THEN X = .; */"), as.raw(c(0xe4, 0xb8, 0xad, 0x31, 0x0a, 0xe9)))
+  for (recodes in c("setup", "tagged")) {
+    expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]], recodes = recodes, include_commented_recodes = TRUE), "skipped commented")
+    expect_identical(as.numeric(df$X), c(1, NA))
+  }
 })
 
 test_that("a character cut by a field's columns is warned about", {

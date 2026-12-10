@@ -84,7 +84,8 @@
 #'   number of `RECFM=F` records;
 #' - has a data file whose records need more memory than there is;
 #' - compares or assigns text with a character that Windows-1252 has
-#'   not, when the data file is Windows-1252;
+#'   not, when the data file is Windows-1252 (a commented recode with
+#'   such text is skipped with a warning);
 #' - has an `INPUT` column or an `LRECL` past 4,294,967,295;
 #' - sets a number to text, or a string to a number;
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`

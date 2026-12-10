@@ -337,7 +337,7 @@ impl<'d> FixedWidth<'d> {
         let records = split_records(&data, &layout)?;
         let utf8 = std::str::from_utf8(&data).is_ok();
         if !utf8 {
-            layout.encode_text()?;
+            layout.encode_text(&mut warnings)?;
         }
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
@@ -1087,14 +1087,27 @@ impl Layout {
     /// for a data file that is not UTF-8: its fields are compared byte
     /// by byte, and read as Windows-1252. A text with a character that
     /// Windows-1252 has not is an error: as any bytes, it could match
-    /// a field of other characters.
-    fn encode_text(&mut self) -> Result<()> {
+    /// a field of other characters. A commented recode with one is
+    /// skipped with a warning, as a commented rule never makes a read
+    /// fail.
+    fn encode_text(&mut self, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
         for c in &mut self.deletes {
             c.encode_text()?;
         }
-        for a in &mut self.assigns {
-            a.cond.encode_text()?;
-            a.value.encode_text()?;
+        let mut keep = vec![true; self.assigns.len()];
+        for (i, a) in self.assigns.iter_mut().enumerate() {
+            match (a.cond.encode_text().and_then(|()| a.value.encode_text()), &a.comment) {
+                (Ok(()), _) => {}
+                (Err(e), None) => return Err(e),
+                (Err(_), Some(comment)) => {
+                    keep[i] = false;
+                    let message = format!("skipped commented {comment} (its text has a character that Windows-1252, the data file's encoding, has not)");
+                    warn(warnings, WarningKind::SkippedStatement, message);
+                }
+            }
+        }
+        if keep.contains(&false) {
+            self.retain_assigns(&keep);
         }
         Ok(())
     }

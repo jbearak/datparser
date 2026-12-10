@@ -5,7 +5,7 @@
 * In a Windows-1252 data file, the setup's text in conditions and
   assignments is taken as Windows-1252: `IF S = 'é'` matched no field,
   and an assigned `'é'` came out as `Ã©`. Text that Windows-1252 cannot
-  hold is an error there.
+  hold is an error there, or a commented recode skipped with a warning.
 * `RUN = ...`, `QUIT = ...`, `DATA = ...`, `PROC = ...`, `INFILE = ...`,
   `IF = ...`, `INPUT = ...`, `FORMAT = ...` and `LABEL = ...` assign a
   variable of that name; the first six were taken for the statement and
