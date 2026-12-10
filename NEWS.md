@@ -2,6 +2,26 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* The statements of a macro definition (`%MACRO name; ... %MEND;`) are
+  skipped, with a warning. They were read as the DATA step's, so an
+  `IF X = 1 THEN X = 9;` in a macro never called changed `X`.
+* Inline data (`DATALINES`, `CARDS`, `LINES` or their `4` forms) in the
+  DATA step is an error. Its lines were read as statements.
+* `RUN CANCEL;`, `RECFM` and `LRECL` on `FILENAME`, and `LINESIZE`,
+  `LS` and `ENCODING` on `INFILE` are still ignored, now with a warning.
+  Each changes what SAS reads: `FILENAME f RECFM=F LRECL=1;` read the
+  line `12` as one record rather than two, without a word.
+* `LRECL=1oops` is an error. It was read as `LRECL=1`.
+* A `VALUE` key that is not a whole number as written, such as
+  `0.99999999999999999`, is skipped with a warning. A double rounds it
+  to 1, which it labelled.
+* With `recodes = "tagged"` and `include_commented_recodes = TRUE`, a
+  commented recode skipped for want of letters `.a` to `.z` no longer
+  takes its codes from a later commented recode: after one of 27 codes,
+  `/* IF X = 1 THEN X = .A; */` left `X` at 1.
+* Many `FORMAT _ALL_;` statements (or `_NUMERIC_` or `_CHARACTER_`)
+  take time linear in the setup's size. 128,000 of them, with as many
+  variables, took 17 s; now 0.1 s.
 * A second `INFILE` whose records differ from the first's
   (fixed-length or lines, or another `LRECL`) is an error. The first's
   options stayed in force, so `INFILE a RECFM=F LRECL=1; INFILE b;` read
