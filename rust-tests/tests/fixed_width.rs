@@ -1443,8 +1443,13 @@ fn reads_that_would_take_too_long_are_refused() {
     let data = format!("{}\n{}", "x".repeat(1 << 20), "y\n".repeat(300));
     let g = read("DATA; INPUT S $ 1-1048576;", &data, Recodes::Setup);
     assert_eq!(g.strs("S").len(), 301);
-    // So does the text a string is compared with, on every record.
-    let setup = format!("DATA; INPUT S $ 1 X 2; IF S = 'a{}b' THEN X = 1;", " ".repeat(1 << 20));
+    // So does the text a string is compared with, up to the longest text
+    // a statement assigns the string: a long text against a one-byte
+    // field is cheap, against a long assigned text it is not.
+    let long = format!("a{}b", " ".repeat(1 << 20));
+    let g = read(&format!("DATA; INPUT S $ 1 X 2; IF S = '{long}' THEN X = 1;"), &"a1\n".repeat(1000), Recodes::Setup);
+    assert_eq!(g.nums("X").len(), 1000);
+    let setup = format!("DATA; INPUT S $ 1 X 2; IF X = 1 THEN S = '{long}'; IF S = '{long}' THEN S = 'z';");
     let e = err(&setup, &"a1\n".repeat(1000));
     assert!(e.contains("would take more than 268435456 steps"), "{e}");
     // A condition's comparisons count, in record selection too.

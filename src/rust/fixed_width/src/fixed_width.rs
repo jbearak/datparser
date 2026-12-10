@@ -2118,6 +2118,8 @@ struct Program {
     layout: Layout,
     /// Per variable, its steps in order.
     steps: Vec<Vec<Step>>,
+    /// Per variable, the longest text its statements assign it.
+    assigned: Vec<usize>,
 }
 
 impl Program {
@@ -2213,7 +2215,19 @@ impl Program {
             };
             steps[a.target].push(step);
         }
-        Ok(Program { layout, steps })
+        let assigned = steps
+            .iter()
+            .map(|s| {
+                s.iter()
+                    .map(|step| match step {
+                        Step::Set { value: Const::Str(t), .. } => t.len(),
+                        _ => 0,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        Ok(Program { layout, steps, assigned })
     }
 
     /// Per variable, what reading it from every record of `lens` costs:
@@ -2249,13 +2263,17 @@ impl Program {
     }
 
     /// What testing `cond` on every record of `lens` costs: per
-    /// comparison, one for each record, the bytes of its field, and for
-    /// text, its length on each record (a string compares at most that
-    /// many bytes, whatever an earlier statement left in it).
+    /// comparison, one for each record and the bytes of its field, and
+    /// for text compared with a string a statement may have assigned, the
+    /// shorter of the two on each record (a comparison stops at the
+    /// shorter).
     fn cond_cost(&self, cond: &Cond, lens: &Lengths) -> usize {
         match cond {
             Cond::Cmp { var, value, .. } => {
-                let text = if let Const::Str(s) = value { lens.rows().saturating_mul(s.len()) } else { 0 };
+                let text = match value {
+                    Const::Str(s) => lens.rows().saturating_mul(s.len().min(self.assigned[*var])),
+                    _ => 0,
+                };
                 lens.rows().saturating_add(self.field_bytes(*var, lens)).saturating_add(text)
             }
             Cond::And(cs) | Cond::Or(cs) => cs.iter().fold(0usize, |sum, c| sum.saturating_add(self.cond_cost(c, lens))),
