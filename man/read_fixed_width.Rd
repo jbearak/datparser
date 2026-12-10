@@ -18,7 +18,8 @@ read_fixed_width(
 )
 }
 \arguments{
-\item{file}{Path to the fixed-width data file.}
+\item{file}{Path to the fixed-width data file. It and the setup must
+be regular files, not a pipe or a device.}
 
 \item{setup}{Path to the SAS setup file, or several paths read in order
 as one setup, such as CDC's 2002 files

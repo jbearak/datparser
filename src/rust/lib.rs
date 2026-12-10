@@ -102,11 +102,38 @@ unsafe fn guard(err: *mut c_char, err_len: usize, f: impl FnOnce() -> Result<(),
 }
 
 unsafe fn read_setups(setups: *const *const c_char, n: usize) -> Result<Vec<Vec<u8>>, String> {
-    std::slice::from_raw_parts(setups, n).iter().map(|&s| read_file(&c_str(s))).collect()
+    slice(setups, n).iter().map(|&s| read_file(&c_str(s))).collect()
 }
 
+/// A file's bytes. Only a regular file is read: a FIFO or a device
+/// such as /dev/zero would block R, or fill its memory.
 fn read_file(p: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(p).map_err(|e| format!("{p}: {e}"))
+    use std::io::Read;
+    let err = |e: std::io::Error| format!("{p}: {e}");
+    // Checked before opening, as opening a FIFO blocks, and again on the
+    // file opened, in case the path changed in between.
+    if !std::fs::metadata(p).map_err(err)?.is_file() {
+        return Err(format!("{p}: not a regular file"));
+    }
+    let mut f = std::fs::File::open(p).map_err(err)?;
+    let meta = f.metadata().map_err(err)?;
+    if !meta.is_file() {
+        return Err(format!("{p}: not a regular file"));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    f.read_to_end(&mut bytes).map_err(err)?;
+    Ok(bytes)
+}
+
+/// `std::slice::from_raw_parts`, but empty when `n` is 0: R gives a
+/// zero-length vector's data as a dangling, unaligned pointer.
+unsafe fn slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
+    if n == 0 { &[] } else { std::slice::from_raw_parts(p, n) }
+}
+
+/// [`slice`], mutable.
+unsafe fn slice_mut<'a, T>(p: *mut T, n: usize) -> &'a mut [T] {
+    if n == 0 { &mut [] } else { std::slice::from_raw_parts_mut(p, n) }
 }
 
 /// Parse the setup files, as a new [`Setup`] at `out`.
@@ -158,7 +185,7 @@ pub unsafe extern "C" fn datparser_read(
         let mode = Recodes::from_name(&recodes)
             .ok_or_else(|| format!("recodes must be \"setup\", \"tagged\" or \"none\", not \"{recodes}\""))?;
         let data = read_file(&c_str(data))?;
-        let cols: Vec<usize> = std::slice::from_raw_parts(cols, ncols)
+        let cols: Vec<usize> = slice(cols, ncols)
             .iter()
             .map(|&c| usize::try_from(c).map_err(|_| "negative column index".to_string()))
             .collect::<Result<_, _>>()?;
@@ -323,21 +350,21 @@ pub unsafe extern "C" fn datparser_fill(
 
 unsafe fn fill_all(t: *const Table, m: usize, ks: *const usize, kinds: *const c_int, outs: *const *mut u8, first: usize, n: usize) {
     let fw = &(&*t).fw;
-    let ks = std::slice::from_raw_parts(ks, m);
-    let kinds = std::slice::from_raw_parts(kinds, m);
-    let outs = std::slice::from_raw_parts(outs, m);
+    let ks = slice(ks, m);
+    let kinds = slice(kinds, m);
+    let outs = slice(outs, m);
     let targets: Vec<Target> = (0..m).map(|j| Target { k: ks[j], kind: kinds[j], out: outs[j] }).collect();
     let workers = threads::resolve(0).min(m).max(1);
     let fill = |chunk: &[Target]| {
         for target in chunk {
             if target.kind == 0 {
-                let out = std::slice::from_raw_parts_mut(target.out as *mut i32, n);
+                let out = slice_mut(target.out as *mut i32, n);
                 for (i, o) in out.iter_mut().enumerate() {
                     let (v, c) = fw.number(first + i, target.k);
                     *o = if c == 0 { v as i32 } else { NA_INTEGER };
                 }
             } else {
-                let out = std::slice::from_raw_parts_mut(target.out as *mut f64, n);
+                let out = slice_mut(target.out as *mut f64, n);
                 for (i, o) in out.iter_mut().enumerate() {
                     let (v, c) = fw.number(first + i, target.k);
                     *o = r_double(v, c);

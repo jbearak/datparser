@@ -153,6 +153,15 @@ const MAX_DEPTH: usize = 64;
 /// warning says there are more.
 const MAX_OVERLAP_WARNINGS: usize = 100;
 
+/// The longest name a setup may hold, in bytes: the limit SAS and Stata
+/// set. Names are copied per variable and into warnings, so a longer one
+/// would let a small setup take memory in proportion to its square.
+const MAX_NAME: usize = 32;
+
+/// The most warnings a read gives; past them, one warning says there are
+/// more.
+const MAX_WARNINGS: usize = 1000;
+
 /// What [`scan_columns`] learns of one wanted variable.
 struct ColumnScan {
     k: usize,
@@ -446,7 +455,14 @@ impl<'d> FixedWidth<'d> {
 }
 
 fn warn(warnings: &mut Vec<FixedWidthWarning>, kind: WarningKind, message: String) {
-    warnings.push(FixedWidthWarning { kind, message });
+    match warnings.len().cmp(&MAX_WARNINGS) {
+        std::cmp::Ordering::Less => warnings.push(FixedWidthWarning { kind, message }),
+        std::cmp::Ordering::Equal => warnings.push(FixedWidthWarning {
+            kind,
+            message: format!("there are more warnings; only the first {MAX_WARNINGS} are listed"),
+        }),
+        std::cmp::Ordering::Greater => {}
+    }
 }
 
 /// The UTF-8 byte order mark, which some editors write at the start of
@@ -610,8 +626,10 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
             i += 1;
         } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
             let body = i + 2;
-            let end = (body..b.len()).find(|&j| b[j] == b'*' && b.get(j + 1) == Some(&b'/')).unwrap_or(b.len());
-            let between = toks.is_empty() && close.is_none() && end < b.len();
+            let Some(end) = (body..b.len()).find(|&j| b[j] == b'*' && b.get(j + 1) == Some(&b'/')) else {
+                return Err(Error::invalid(format!("setup {}: a /* comment is not closed", Loc { file, line })));
+            };
+            let between = toks.is_empty() && close.is_none();
             if commented_formats && between && commented_format(&src[body..end]) {
                 close = Some(end);
                 i = body;
@@ -776,6 +794,12 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
         let mut j = i;
         while j < b.len() && word_char(b[j]) {
             j += 1;
+        }
+        if j - i > MAX_NAME {
+            return Err(Error::invalid(format!(
+                "setup {loc}: the name {}... is longer than {MAX_NAME} characters, the most SAS allows",
+                String::from_utf8_lossy(&b[i..i + MAX_NAME])
+            )));
         }
         return Ok((Tok::Word(String::from_utf8_lossy(&b[i..j]).into_owned()), j));
     }
@@ -1482,6 +1506,9 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
         match layout.find(&name) {
             Some(k) => {
                 let var = &mut layout.vars[k];
+                if var.from.is_some() {
+                    return Err(st.error(&format!("INPUT reads {name}, which an earlier INPUT(...) makes")));
+                }
                 if var.is_str != is_str {
                     return Err(st.error(&format!("INPUT reads {name} both as a string and as a number")));
                 }
@@ -2402,13 +2429,17 @@ impl Program {
                 continue;
             }
             let format = var.format.as_ref().and_then(|f| layout.formats.get(f).map(|o| (f, o)));
-            let recoded: Vec<(f64, u8)> = self.steps[k]
-                .iter()
-                .flat_map(|s| match s {
-                    Step::Recode(r) => r.codes.clone(),
-                    Step::Set { .. } => Vec::new(),
-                })
-                .collect();
+            // The codes recoded, each once: a record that one recode sends
+            // to a letter (or `.`) is not changed by a later one, unless a
+            // statement in between assigns the variable.
+            let mut recoded: Vec<(f64, u8)> = Vec::new();
+            let mut done: HashSet<u64> = HashSet::new();
+            for step in &self.steps[k] {
+                match step {
+                    Step::Recode(r) => recoded.extend(r.codes.iter().filter(|&&(x, _)| done.insert(code_key(x)))),
+                    Step::Set { .. } => done.clear(),
+                }
+            }
             let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>()));
             if let Some(&set) = key.as_ref().and_then(|key| memo.get(key)) {
                 of[k] = set;
@@ -2559,7 +2590,8 @@ fn number_text(x: f64) -> String {
 /// below `.a` to `.z`.
 fn order(a: (f64, u8), b: (f64, u8)) -> std::cmp::Ordering {
     match (a.1, b.1) {
-        (0, 0) => a.0.total_cmp(&b.0),
+        // `+ 0.0` makes -0 equal to 0, as in recodes.
+        (0, 0) => (a.0 + 0.0).total_cmp(&(b.0 + 0.0)),
         (0, _) => std::cmp::Ordering::Greater,
         (_, 0) => std::cmp::Ordering::Less,
         (x, y) => x.cmp(&y),

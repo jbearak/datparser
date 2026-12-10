@@ -1500,7 +1500,8 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let g = read(&format!("DATA; {input} {input} {labels}"), "12\n", Recodes::Setup);
     assert_eq!(g.names.len(), n);
     assert_eq!(g.label("V77"), "x");
-    assert_eq!(g.kinds().iter().filter(|&&k| k == WarningKind::DuplicateName).count(), n);
+    // One warning per name read twice, up to the cap.
+    assert_eq!(g.kinds().iter().filter(|&&k| k == WarningKind::DuplicateName).count(), 1001);
     let values: Vec<String> = (1..=200_000).map(|i| format!("{}='v{i}'", i % 1000)).collect();
     let g = read(&format!("PROC FORMAT; VALUE f {}; DATA; INPUT X 1-3; FORMAT X f.;", values.join(" ")), "7\n", Recodes::Setup);
     assert_eq!(g.value_labels("X").len(), 1000);
@@ -1510,4 +1511,70 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let rules: Vec<String> = (1..=n).map(|i| format!("/* IF Z{i} = 9 THEN Z{i} = .; */")).collect();
     let g = read_commented(&format!("DATA; INPUT {};\n{}", specs.join(" "), rules.join("\n")), "9\n", Recodes::Setup);
     assert_eq!(g.nums(&format!("Z{n}")), [Err(M)]);
+}
+
+#[test]
+fn long_names_are_refused() {
+    // A name is copied per variable a FORMAT lists and into each warning
+    // naming it: 1,000 variables given a 100,000-byte format name took
+    // 100 MB. Names have at most 32 characters, as in SAS.
+    let ok = format!("DATA; INPUT {} 1;", "A".repeat(32));
+    assert_eq!(read(&ok, "1\n", Recodes::Setup).names, ["A".repeat(32)]);
+    let e = err(&format!("DATA; INPUT {} 1;", "A".repeat(33)), "1\n");
+    assert!(e.contains("is longer than 32 characters"), "{e}");
+    let vars = vec!["X"; 1000].join(" ");
+    let e = err(&format!("PROC FORMAT; VALUE {f} 1='a'; DATA; INPUT X 1; FORMAT {vars} {f}.;", f = "F".repeat(100_000)), "1\n");
+    assert!(e.contains("is longer than 32 characters"), "{e}");
+}
+
+#[test]
+fn an_unclosed_block_comment_is_an_error() {
+    // It used to drop the rest of the setup without a word.
+    let e = err("DATA; INPUT A 1; /* INPUT B 2;", "12\n");
+    assert!(e.contains("a /* comment is not closed"), "{e}");
+}
+
+#[test]
+fn warnings_stop_at_a_thousand() {
+    let g = read(&format!("DATA; INPUT A 1; {}", "a; ".repeat(5000)), "1\n", Recodes::Setup);
+    assert_eq!(g.warnings.len(), 1001);
+    assert!(g.warnings[1000].1.contains("only the first 1000 are listed"), "{:?}", g.warnings[1000]);
+}
+
+#[test]
+fn minus_zero_equals_zero_in_conditions() {
+    // `-0` was below `0` in comparisons, though recodes take them as equal.
+    let g = read("DATA; INPUT X 1-2 ID 3; IF X = 0 THEN DELETE;", "-01\n002\n133\n", Recodes::Setup);
+    assert_eq!(g.nums("ID"), [Ok(3.0)]);
+    let g = read("DATA; INPUT X 1-2 Y 3; IF X < 0 THEN Y = .;", "-01\n", Recodes::Setup);
+    assert_eq!(g.nums("Y"), [Ok(1.0)]);
+}
+
+#[test]
+fn input_cannot_reread_a_variable_input_function_makes() {
+    // `N = INPUT(S, 1.); INPUT N 2;` read N from S, though the warning
+    // said the last columns were read; the other order is refused too.
+    let e = err("DATA; INPUT S $ 1; N = INPUT(S, 1.); INPUT N 2;", "37\n");
+    assert!(e.contains("INPUT reads N, which an earlier INPUT(...) makes"), "{e}");
+    let e = err("DATA; INPUT S $ 1; INPUT N 2; N = INPUT(S, 1.);", "37\n");
+    assert!(e.contains("assigns a variable that already exists"), "{e}");
+}
+
+#[test]
+fn a_code_recoded_twice_is_labelled_where_it_goes() {
+    // The first recode sends 1 to .a, so the second never sees it: only
+    // .a has 1's label.
+    let setup = "PROC FORMAT; VALUE f 1='one' 2='two'; DATA; INPUT X 1; IF X = 1 THEN X = .A; IF X = 1 THEN X = .B; FORMAT X f.;";
+    let g = read(setup, "1\n2\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(2), Ok(2.0)]);
+    assert_eq!(g.value_labels("X"), [(".a".into(), "one".into()), ("2".into(), "two".into())]);
+    // Sent to `.` first, it keeps no label.
+    let setup = "PROC FORMAT; VALUE f 1='one' 2='two'; DATA; INPUT X 1; IF X = 1 THEN X = .; IF X = 1 THEN X = .B; FORMAT X f.;";
+    assert_eq!(read(setup, "1\n2\n", Recodes::Setup).value_labels("X"), [("2".into(), "two".into())]);
+    // A statement in between can bring the code back, so both letters
+    // keep it.
+    let setup = "PROC FORMAT; VALUE f 1='one' 2='two'; DATA; INPUT X 1; IF X = 1 THEN X = .A; IF X = .A THEN X = 1; IF X = 1 THEN X = .B; FORMAT X f.;";
+    let g = read(setup, "1\n2\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(3), Ok(2.0)]);
+    assert!(g.value_labels("X").contains(&(".b".into(), "one".into())), "{:?}", g.value_labels("X"));
 }

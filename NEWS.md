@@ -1,3 +1,28 @@
+# datparser (development version)
+
+## Changes to what `read_fixed_width()` returns
+
+* A numeric field of `-0` equals `0` in `IF` conditions, as it already
+  did in recodes; `IF X = 0 THEN DELETE` dropped `00` but kept `-0`.
+* A code that a recode sends to `.a`, and a later one to `.b`, is
+  labelled only under `.a`, where the value goes; unless a statement
+  between them can bring the code back.
+* `INPUT` reading a variable that `INPUT()` made is now an error, as
+  the other order was; the variable kept the `INPUT()` value though the
+  warning said it read the last columns.
+
+## Bug fixes
+
+* Crafted files can no longer hang R or fill its memory:
+  `read_fixed_width()` refuses a data or setup path that is not a
+  regular file, such as a pipe or `/dev/zero`; refuses names longer
+  than 32 characters, which a FORMAT or VALUE list could copy into
+  gigabytes; stops listing warnings after 1,000; and refuses a `/*`
+  comment that is not closed, which dropped the rest of the setup
+  without a word.
+* `n_max = 0` and `col_select = character(0)` no longer hand R's empty
+  vectors to Rust as slices, which was undefined behaviour.
+
 # datparser 0.1.1
 
 Released 2026-12-01.

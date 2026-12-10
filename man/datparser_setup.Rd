@@ -89,14 +89,15 @@ The reader stops with an error when the setup:
 \item uses an \code{INPUT} form other than column input, such as pointer
 controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 \item reads the same name as a string and as a number;
-\item has a quoted string that is not closed, or a \code{LABEL} or \code{VALUE}
-whose text is not a quoted string;
+\item has a quoted string or a \verb{/*} comment that is not closed, or a
+\code{LABEL} or \code{VALUE} whose text is not a quoted string;
+\item has a name longer than 32 characters, the most SAS allows;
 \item has \code{RECFM=F} or \code{FB} without a positive whole \code{LRECL}, or a data
 file whose size is not a whole number of such records;
 \item has an \code{INPUT} column or an \code{LRECL} past 4,294,967,295;
 \item sets a number to text, or a string to a number;
 \item uses \code{INPUT()} on a numeric variable, or to make a variable \code{INPUT}
-already defines;
+already defines, or \code{INPUT} reads a variable that \code{INPUT()} made;
 \item runs statements in an order whose result the reader cannot give.
 The reader runs each variable's statements in setup order, so a
 condition may not read a variable that an earlier statement

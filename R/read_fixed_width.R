@@ -8,7 +8,8 @@
 #' (`IF rec_type < 5 THEN DELETE; ELSE INPUT ...`) and the setup's
 #' missing-value recodes (`IF (X = 98 OR X = 99) THEN X = .;`).
 #'
-#' @param file Path to the fixed-width data file.
+#' @param file Path to the fixed-width data file. It and the setup must
+#'   be regular files, not a pipe or a device.
 #' @param setup Path to the SAS setup file, or several paths read in order
 #'   as one setup, such as CDC's 2002 files
 #'   `c("2002FemPregInput.sas", "2002FemPregVarLabel.sas",
@@ -170,13 +171,13 @@ read_fixed_width <- function(file, setup, recodes = c("setup", "tagged", "none")
   values <- read$columns
   names(values) <- names[cols]
   if (factors) {
-    lost <- character()
+    lost <- logical(length(values))
     for (i in seq_along(values)) {
       if (!any(!is.na(attr(values[[i]], "labels", exact = TRUE)))) next
-      if (warn_extended_missing && read$letters[i]) lost <- c(lost, names(values)[i])
+      lost[i] <- warn_extended_missing && read$letters[i]
       values[[i]] <- labelled_factor(values[[i]])
     }
-    if (length(lost)) warn_lost(lost)
+    if (any(lost)) warn_lost(names(values)[lost])
   }
   df <- tibble::new_tibble(values, nrow = read$nrow)
   if (length(read$warnings)) {
