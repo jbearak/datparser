@@ -673,11 +673,12 @@ impl Statement {
                 s.push(' ');
                 n += 1;
             }
-            let shown: Cow<str> = match t {
-                Tok::Word(w) | Tok::Num(w) | Tok::Sym(w) => Cow::Borrowed(w),
-                _ => Cow::Owned(t.show()),
+            let (quote, text): (&str, Cow<str>) = match t {
+                Tok::Word(w) | Tok::Num(w) | Tok::Sym(w) => ("", Cow::Borrowed(w)),
+                Tok::Str(w) => ("'", Cow::Borrowed(w)),
+                Tok::Missing(_) => ("", Cow::Owned(t.show())),
             };
-            for c in shown.chars().take(81 - n.min(81)) {
+            for c in quote.chars().chain(text.chars()).chain(quote.chars()).take(81 - n.min(81)) {
                 s.push(c);
                 n += 1;
             }
@@ -916,6 +917,13 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
 /// is not. Running out of memory is an error, not a comment.
 fn commented_format(body: &str) -> Result<bool> {
     if !body.trim_end().ends_with(';') {
+        return Ok(false);
+    }
+    // A comment that starts with another word, as prose does, is not
+    // tokenized whole: a long one could otherwise not fit in memory.
+    let start = body.trim_start();
+    let word: &str = &start[..start.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(start.len())];
+    if !word.is_empty() && !word.eq_ignore_ascii_case("PROC") && !word.eq_ignore_ascii_case("FORMAT") {
         return Ok(false);
     }
     let stmts = match plain_statements(body) {

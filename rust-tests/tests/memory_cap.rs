@@ -92,3 +92,23 @@ fn setup_files_whose_statements_together_do_not_fit_are_an_error() {
     let e = parse_under(lo, &[file.as_bytes(), file.as_bytes()], false).err().expect("an error");
     assert!(e.contains("do not fit in memory"), "{e}");
 }
+
+#[test]
+fn a_warning_shows_a_long_quoted_token_without_copying_it() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 1 << 20;
+    let mut setup = b"DATA; INPUT A 1;\nX '".to_vec();
+    setup.resize(setup.len() + n, b'a');
+    setup.extend_from_slice(b"';");
+    let parsed = parse_under(n + 1, &[&setup], false).unwrap();
+    let (_, warnings) = FixedWidth::read(parsed, Cow::Owned(b"1\n".to_vec()), Recodes::Setup, None).unwrap();
+    assert!(warnings[0].message.starts_with("skipped line 2: X 'aaaa"), "{:?}", warnings[0].message);
+}
+
+#[test]
+fn a_long_comment_of_prose_is_a_comment_whatever_memory_there_is() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let note = "x; ".repeat(1 << 20);
+    let setup = format!("/* NOTE {note} */ DATA; INPUT X 1;");
+    assert!(parse_under(8 << 20, &[setup.as_bytes()], true).is_ok());
+}
