@@ -2,6 +2,26 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A second `INFILE` whose `RECFM` or `LRECL` differs from the first's is
+  an error. The first's options stayed in force, so
+  `INFILE a RECFM=F LRECL=1; INFILE b;` read each line as two records.
+  An `INFILE` with these options after the `INPUT` warns that they apply
+  to every record.
+* An assigned text keeps its leading blanks: after `S = ' a'`,
+  `IF S = ' a'` did not match.
+* A code recoded to a missing value, which a later statement sets
+  again, keeps its label: with `IF X = 9 THEN X = .A; IF Y = 1 THEN
+  X = 9;`, the 9s left had no label.
+* `FORMAT X COMMA8.2;` is one SAS format. It was read as a variable
+  `COMMA8` and a format `.2`, which took `COMMA8`'s value labels away.
+* A `LABEL` list that names one undefined variable keeps the others'
+  labels, and warns about that name. `LABEL X 'A' GONE 'B' Y 'C';` made
+  everything after `X` its label, and `Y` had none.
+* `FORMAT _ALL_;`, `_NUMERIC_` and `_CHARACTER_` reach every variable,
+  every numeric one and every string one. They were taken for a name
+  INPUT does not define, and `FORMAT _ALL_;` changed nothing.
+* `VALUE f +1 = 'Yes'` labels 1, rather than skipping the label with a
+  warning.
 * `FORMAT B yn8.` gives `B` the labels of `VALUE yn`, as SAS reads a
   width after the name; `B` lost them without a word.
 * A setup or data file that is UTF-8 apart from a few other bytes is
