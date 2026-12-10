@@ -88,9 +88,14 @@ test_that("a FIFO or a device is refused, not read until R hangs", {
   f <- hostile_files("DATA; INPUT A 1;", "1")
   fifo <- file.path(dirname(f[["data"]]), "fifo")
   skip_if(system2("mkfifo", shQuote(fifo)) != 0, "no mkfifo")
-  expect_error(read_fixed_width(fifo, f[["setup"]]), "not a regular file")
-  expect_error(read_fixed_width(f[["data"]], fifo), "not a regular file")
-  expect_error(read_fixed_width("/dev/zero", f[["setup"]]), "not a regular file")
+  # In a fresh R with a time limit: a FIFO that is read would block.
+  out <- fresh_r(sprintf(
+    'for (p in list(c("%1$s", "%2$s"), c("%3$s", "%1$s"), c("/dev/null", "%2$s"))) {
+       cat(tryCatch({datparser::read_fixed_width(p[1], p[2]); "read"}, error = conditionMessage), "\n")
+     }',
+    fifo, f[["setup"]], f[["data"]]
+  ), timeout = 60)
+  expect_identical(sum(grepl("not a regular file", out)), 3L, info = paste(out, collapse = "\n"))
 })
 
 test_that("no rows or no columns are read without touching R's empty vectors", {

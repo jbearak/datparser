@@ -1578,3 +1578,23 @@ fn a_code_recoded_twice_is_labelled_where_it_goes() {
     assert_eq!(g.nums("X"), [Err(3), Ok(2.0)]);
     assert!(g.value_labels("X").contains(&(".b".into(), "one".into())), "{:?}", g.value_labels("X"));
 }
+
+#[test]
+fn live_and_commented_warnings_share_one_cap() {
+    let rules: String = (1..=1500).map(|i| format!("/* IF NOPE{i} = 9 THEN NOPE{i} = .; */\n")).collect();
+    let g = read_commented(&format!("DATA; INPUT A 1; {} {rules}", "a; ".repeat(1500)), "1\n", Recodes::Setup);
+    assert_eq!(g.warnings.len(), 1001);
+    let more = g.warnings.iter().filter(|w| w.1.contains("only the first 1000 are listed")).count();
+    assert_eq!(more, 1, "{:?}", &g.warnings[995..]);
+}
+
+#[test]
+fn a_long_name_in_a_commented_format_is_an_error_not_a_comment() {
+    // The block is told from prose by its statements; read as code, its
+    // long name is refused, rather than the block dropped without a word.
+    let e = err(&format!("/* PROC FORMAT; VALUE {} 1='a'; RUN; */ DATA; INPUT X 1;", "F".repeat(40)), "1\n");
+    assert!(e.contains("is longer than 32 characters"), "{e}");
+    // A long word in prose is still a comment.
+    let g = read(&format!("/* see {}; */ DATA; INPUT X 1;", "W".repeat(40)), "1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+}

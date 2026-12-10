@@ -2,13 +2,13 @@
 # returns its output lines. The code goes in a file and R_LIBS through
 # the environment, since system2() quotes differently on Windows and
 # ignores its `env` there.
-fresh_r <- function(code) {
+fresh_r <- function(code, timeout = 0) {
   script <- tempfile(fileext = ".R")
   writeLines(code, script)
   old <- Sys.getenv("R_LIBS", unset = NA)
   Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
   on.exit(if (is.na(old)) Sys.unsetenv("R_LIBS") else Sys.setenv(R_LIBS = old))
   rscript <- file.path(R.home("bin"), "Rscript")
-  out <- suppressWarnings(system2(rscript, shQuote(script), stdout = TRUE, stderr = TRUE))
+  out <- suppressWarnings(system2(rscript, shQuote(script), stdout = TRUE, stderr = TRUE, timeout = timeout))
   out[!grepl("^OMP:", out)]
 }

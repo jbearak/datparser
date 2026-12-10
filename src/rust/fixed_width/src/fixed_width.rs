@@ -294,7 +294,14 @@ impl<'d> FixedWidth<'d> {
             let keep: Vec<bool> = layout.assigns.iter().map(|a| a.comment.is_none()).collect();
             layout.retain_assigns(&keep);
         } else {
+            // Each list stops at the cap on its own; together they get
+            // one cap and one message saying there are more.
+            let more = !comment_warnings.is_empty() && warnings.len() + comment_warnings.len() > MAX_WARNINGS;
             warnings.extend(comment_warnings);
+            if more {
+                warnings.truncate(MAX_WARNINGS);
+                warn(&mut warnings, WarningKind::SkippedStatement, String::new());
+            }
         }
         let n = layout.vars.len();
         let wanted: Vec<bool> = match columns {
@@ -604,7 +611,8 @@ enum Item {
 /// is read as code. With `commented_recodes`, every other block comment
 /// between statements, and every `* ... ;` comment statement, is kept as
 /// an [`Item::Comment`].
-fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented_recodes: bool) -> Result<Vec<Item>> {
+/// With `long_names` false, a name longer than [`MAX_NAME`] is an error.
+fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented_recodes: bool, long_names: bool) -> Result<Vec<Item>> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut toks: Vec<Tok> = Vec::new();
@@ -665,6 +673,15 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 start_line = line;
             }
             let (tok, next) = token(b, i, Loc { file, line })?;
+            if let Tok::Word(w) = &tok {
+                if w.len() > MAX_NAME && !long_names {
+                    return Err(Error::invalid(format!(
+                        "setup {}: the name {}... is longer than {MAX_NAME} characters, the most SAS allows",
+                        Loc { file, line },
+                        &w[..MAX_NAME]
+                    )));
+                }
+            }
             spans.push(Span { start: i, end: next, line });
             line += b[i..next].iter().filter(|&&c| c == b'\n').count();
             toks.push(tok);
@@ -679,7 +696,9 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
 
 /// The statements of `src`, with no comment read as code.
 fn plain_statements(src: &str) -> Result<Vec<Statement>> {
-    Ok(statements(src, None, false, false)?
+    // Only to tell what a comment holds: a long name is an error when the
+    // statements are read as code.
+    Ok(statements(src, None, false, false, true)?
         .into_iter()
         .filter_map(|item| match item {
             Item::Statement(st) => Some(st),
@@ -794,12 +813,6 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
         let mut j = i;
         while j < b.len() && word_char(b[j]) {
             j += 1;
-        }
-        if j - i > MAX_NAME {
-            return Err(Error::invalid(format!(
-                "setup {loc}: the name {}... is longer than {MAX_NAME} characters, the most SAS allows",
-                String::from_utf8_lossy(&b[i..i + MAX_NAME])
-            )));
         }
         return Ok((Tok::Word(String::from_utf8_lossy(&b[i..j]).into_owned()), j));
     }
@@ -987,7 +1000,7 @@ fn parse_setup(
     let several = texts.len() > 1;
     let mut items = Vec::new();
     for (k, src) in texts.iter().enumerate() {
-        items.extend(statements(src, several.then_some(k + 1), commented_formats, commented_recodes)?);
+        items.extend(statements(src, several.then_some(k + 1), commented_formats, commented_recodes, false)?);
     }
     let mut layout = Layout::default();
     let mut in_format = false;
