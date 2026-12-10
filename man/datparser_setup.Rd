@@ -95,8 +95,9 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 \item has \code{RECFM=F} or \code{FB} without \code{LRECL}, an \code{LRECL} that is not a
 positive whole number, or a data file whose size is not a whole
 number of \code{RECFM=F} records;
-\item has a second \code{INFILE} whose \code{RECFM} or \code{LRECL} differs from the
-first's (one data file is read, with one record layout);
+\item has a second \code{INFILE} whose records differ from the first's:
+fixed-length (\code{RECFM=F} or \code{FB}) rather than lines, or another
+\code{LRECL} (one data file is read, with one record layout);
 \item has a data file whose records need more memory than there is;
 \item compares or assigns text with a character that Windows-1252 has
 not, when the data file is Windows-1252 (a commented recode with

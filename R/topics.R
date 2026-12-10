@@ -82,8 +82,9 @@
 #' - has `RECFM=F` or `FB` without `LRECL`, an `LRECL` that is not a
 #'   positive whole number, or a data file whose size is not a whole
 #'   number of `RECFM=F` records;
-#' - has a second `INFILE` whose `RECFM` or `LRECL` differs from the
-#'   first's (one data file is read, with one record layout);
+#' - has a second `INFILE` whose records differ from the first's:
+#'   fixed-length (`RECFM=F` or `FB`) rather than lines, or another
+#'   `LRECL` (one data file is read, with one record layout);
 #' - has a data file whose records need more memory than there is;
 #' - compares or assigns text with a character that Windows-1252 has
 #'   not, when the data file is Windows-1252 (a commented recode with

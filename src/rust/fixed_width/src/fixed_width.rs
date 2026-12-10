@@ -1870,10 +1870,12 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     // without the first's options kept them, and read other records.
     if layout.infile {
         if (fixed, lrecl) != (layout.fixed, layout.lrecl) {
-            return Err(st.error("this INFILE's RECFM or LRECL differs from an earlier INFILE's; one data file is read, with one record layout"));
+            return Err(st.error("this INFILE's records differ from an earlier INFILE's (fixed-length or lines, or LRECL); one data file is read, with one record layout"));
         }
         return Ok(());
     }
+    // Only options that change how records are read: RECFM=V, say, is
+    // the default.
     if after_input && (fixed || lrecl.is_some()) {
         let message = format!("{}: INFILE comes after INPUT; its RECFM and LRECL apply to every record read", st.loc);
         warn(warnings, WarningKind::SkippedStatement, message);

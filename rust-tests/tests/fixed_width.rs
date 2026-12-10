@@ -1867,7 +1867,7 @@ fn a_second_infile_with_other_record_options_is_an_error() {
     // The first INFILE's RECFM=F LRECL=1 stayed in force, so two lines
     // read as four records, with no warning.
     let e = err("DATA; INFILE first RECFM=F LRECL=1; INFILE second; INPUT X 1;", "1\n2\n");
-    assert!(e.contains("differs from an earlier INFILE's"), "{e}");
+    assert!(e.contains("differ from an earlier INFILE's"), "{e}");
     let g = read("DATA; INFILE a LRECL=5; INFILE b LRECL=5; INPUT X 1;", "1\n2\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(1.0), Ok(2.0)]);
     // After the INPUT it still applies to every record, which is said.

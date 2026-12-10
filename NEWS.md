@@ -2,11 +2,12 @@
 
 ## Changes to what `read_fixed_width()` returns
 
-* A second `INFILE` whose `RECFM` or `LRECL` differs from the first's is
-  an error. The first's options stayed in force, so
-  `INFILE a RECFM=F LRECL=1; INFILE b;` read each line as two records.
-  An `INFILE` with these options after the `INPUT` warns that they apply
-  to every record.
+* A second `INFILE` whose records differ from the first's
+  (fixed-length or lines, or another `LRECL`) is an error. The first's
+  options stayed in force, so `INFILE a RECFM=F LRECL=1; INFILE b;` read
+  each line as two records. A first `INFILE` after the `INPUT` that
+  makes records fixed-length or sets `LRECL` warns that this applies to
+  every record.
 * An assigned text keeps its leading blanks: after `S = ' a'`,
   `IF S = ' a'` did not match.
 * A code recoded to a missing value, which a later statement sets
