@@ -1513,6 +1513,20 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let rules: Vec<String> = (1..=n).map(|i| format!("/* IF Z{i} = 9 THEN Z{i} = .; */")).collect();
     let g = read_commented(&format!("DATA; INPUT {};\n{}", specs.join(" "), rules.join("\n")), "9\n", Recodes::Setup);
     assert_eq!(g.nums(&format!("Z{n}")), [Err(M)]);
+    // recodes = "tagged" read a shared VALUE list's labels once per
+    // variable given it, even for a column not read.
+    let n = 5_000;
+    let values: Vec<String> = (1..=100_000).map(|i| format!("{i}='a'")).collect();
+    let names: Vec<String> = (1..=n).map(|i| format!("V{i}")).collect();
+    let setup = format!(
+        "PROC FORMAT; VALUE f {} .a='x'; DATA; INPUT {}; FORMAT {} f.; IF V1 = 9 THEN V1 = .;",
+        values.join(" "),
+        names.iter().map(|v| format!("{v} 1")).collect::<Vec<_>>().join(" "),
+        names.join(" ")
+    );
+    let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], false).unwrap();
+    let (fw, _) = FixedWidth::read(parsed, b"9\n"[..].into(), Recodes::Tagged, Some(&[0])).unwrap();
+    assert_eq!(fw.value_labels(0).unwrap().labels.len(), 100_001);
 }
 
 #[test]
@@ -1846,4 +1860,89 @@ fn the_datas_many_warnings_leave_room_for_the_setups() {
     let g = read(&format!("DATA; INPUT {vars}; junk;"), "x\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("skipped line 1: junk;")), "{:?}", &g.warnings[990..]);
     assert_eq!(g.warnings.len(), 1001);
+}
+
+#[test]
+fn a_second_infile_with_other_record_options_is_an_error() {
+    // The first INFILE's RECFM=F LRECL=1 stayed in force, so two lines
+    // read as four records, with no warning.
+    let e = err("DATA; INFILE first RECFM=F LRECL=1; INFILE second; INPUT X 1;", "1\n2\n");
+    assert!(e.contains("differ from an earlier INFILE's"), "{e}");
+    let g = read("DATA; INFILE a LRECL=5; INFILE b LRECL=5; INPUT X 1;", "1\n2\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0), Ok(2.0)]);
+    // After the INPUT it still applies to every record, which is said.
+    let g = read("DATA; INPUT X 1; INFILE a RECFM=F LRECL=2;", "1\n2\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0), Ok(2.0)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("INFILE comes after INPUT")), "{:?}", g.warnings);
+}
+
+#[test]
+fn an_assigned_text_keeps_its_leading_blanks() {
+    // It lost them, so a later comparison with the same text failed.
+    let g = read("DATA; INPUT S $ 1-2; IF S='x' THEN S=' a'; IF S=' a' THEN S='ok';", "x \n", Recodes::Setup);
+    assert_eq!(g.strs("S"), ["ok"]);
+    let g = read("DATA; INPUT S $ 1-3; IF S='x' THEN S=' a ';", "x  \n", Recodes::Setup);
+    assert_eq!(g.strs("S"), [" a"]);
+}
+
+#[test]
+fn a_code_a_later_statement_sets_again_keeps_its_label() {
+    // 9 is recoded, then set again for Y = 1: its rows lost "Unknown".
+    let setup = "PROC FORMAT; VALUE f 1='Yes' 9='Unknown'; DATA; INPUT X 1 Y 2; FORMAT X f.; IF X=9 THEN X=.A; IF Y=1 THEN X=9;";
+    for recodes in [Recodes::Setup, Recodes::Tagged] {
+        let g = read(setup, "90\n11\n", recodes);
+        assert_eq!(g.nums("X")[1], Ok(9.0));
+        assert!(g.value_labels("X").contains(&("9".into(), "Unknown".into())), "{:?}", g.value_labels("X"));
+    }
+    // Without the later statement it is dropped, as before.
+    let g = read("PROC FORMAT; VALUE f 1='Yes' 9='Unknown'; DATA; INPUT X 1; FORMAT X f.; IF X=9 THEN X=.;", "9\n", Recodes::Tagged);
+    assert!(!g.value_labels("X").iter().any(|l| l.0 == "9"), "{:?}", g.value_labels("X"));
+}
+
+#[test]
+fn a_sas_format_with_decimals_is_one_format() {
+    // `COMMA8.2` was read as a name COMMA8 and a format .2, which took
+    // the variable COMMA8's labels away.
+    let g = read(
+        "PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1 COMMA8 2; FORMAT COMMA8 f.; FORMAT X COMMA8.2;",
+        "11\n",
+        Recodes::Setup,
+    );
+    assert_eq!(g.value_labels("COMMA8"), [("1".into(), "Yes".into())]);
+    assert_eq!(g.set_of[g.k("X")], "");
+}
+
+#[test]
+fn a_label_list_naming_an_undefined_variable_keeps_the_others() {
+    // GONE made the rest of the line X's label, and Y lost its own.
+    let g = read("DATA; INPUT X 1 Y 2; LABEL X 'First' GONE \"Gone\" Y \"Last\";", "11\n", Recodes::Setup);
+    assert_eq!((g.label("X"), g.label("Y")), ("First", "Last"));
+    assert_eq!(g.kinds().iter().filter(|&&k| k == WarningKind::UnknownName).count(), 1);
+    // Without `=`, the label's own name counts.
+    let g = read("DATA; INPUT X 1; LABEL X 'First' GONE \"Gone\";", "1\n", Recodes::Setup);
+    assert_eq!(g.label("X"), "First");
+    assert_eq!(g.kinds(), [WarningKind::UnknownName]);
+    // Stray quotes around words that name no variable are still one label.
+    let g = read("DATA; INPUT X 1; LABEL X = \"A \" B \" C\";", "1\n", Recodes::Setup);
+    assert_eq!(g.label("X"), "A \" B \" C");
+}
+
+#[test]
+fn format_all_reaches_every_variable() {
+    // `FORMAT _ALL_;` was taken for a name INPUT does not define.
+    let fmt = "PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1 Y 2 S $ 3;";
+    let g = read(&format!("{fmt} FORMAT X Y f.; FORMAT _ALL_;"), "11a\n", Recodes::Setup);
+    assert_eq!((g.set_of[g.k("X")].as_str(), g.set_of[g.k("Y")].as_str()), ("", ""));
+    // Even when INPUT names a variable _ALL_, as SAS does not allow.
+    let g = read("PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT _ALL_ 1 X 2; FORMAT X f.; FORMAT _ALL_;", "11\n", Recodes::Setup);
+    assert_eq!(g.set_of[g.k("X")], "");
+    let g = read(&format!("{fmt} FORMAT _numeric_ f.;"), "11a\n", Recodes::Setup);
+    assert_eq!(g.value_labels("Y"), [("1".into(), "Yes".into())]);
+}
+
+#[test]
+fn a_value_key_may_have_a_plus_sign() {
+    let g = read("PROC FORMAT; VALUE f +1='Yes'; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("1".into(), "Yes".into())]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }

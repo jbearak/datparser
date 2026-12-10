@@ -2,6 +2,27 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A second `INFILE` whose records differ from the first's
+  (fixed-length or lines, or another `LRECL`) is an error. The first's
+  options stayed in force, so `INFILE a RECFM=F LRECL=1; INFILE b;` read
+  each line as two records. A first `INFILE` after the `INPUT` that
+  makes records fixed-length or sets `LRECL` warns that this applies to
+  every record.
+* An assigned text keeps its leading blanks: after `S = ' a'`,
+  `IF S = ' a'` did not match.
+* A code recoded to a missing value, which a later statement sets
+  again, keeps its label: with `IF X = 9 THEN X = .A; IF Y = 1 THEN
+  X = 9;`, the 9s left had no label.
+* `FORMAT X COMMA8.2;` is one SAS format. It was read as a variable
+  `COMMA8` and a format `.2`, which took `COMMA8`'s value labels away.
+* A `LABEL` list that names one undefined variable keeps the others'
+  labels, and warns about that name. `LABEL X 'A' GONE 'B' Y 'C';` made
+  everything after `X` its label, and `Y` had none.
+* `FORMAT _ALL_;`, `_NUMERIC_` and `_CHARACTER_` reach every variable,
+  every numeric one and every string one. They were taken for a name
+  INPUT does not define, and `FORMAT _ALL_;` changed nothing.
+* `VALUE f +1 = 'Yes'` labels 1, rather than skipping the label with a
+  warning.
 * `FORMAT B yn8.` gives `B` the labels of `VALUE yn`, as SAS reads a
   width after the name; `B` lost them without a word.
 * A setup or data file that is UTF-8 apart from a few other bytes is
@@ -94,6 +115,10 @@
 
 ## Bug fixes
 
+* With `recodes = "tagged"`, many variables given one long VALUE list
+  no longer take time quadratic in the setup's size: 200,000 labels
+  shared by 100,000 variables took 6 seconds, even with `col_select`
+  naming one column, and now take a tenth of one.
 * A data file of more records than memory can index, such as tens of
   millions of empty lines or one-byte `RECFM=F` records, is an error
   rather than an abort that takes R down.

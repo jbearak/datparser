@@ -22,7 +22,7 @@ says otherwise) and what makes it stop with an error.
 \item{\code{X = INPUT(S, w.);}}{Makes a numeric variable \code{X} from the first \code{w} bytes of the string variable \code{S}.}
 \item{\verb{LABEL X = 'text' ...;}}{Sets variable labels. The \code{=} may be left out.}
 \item{\verb{PROC FORMAT; VALUE name code = 'text' ...;}}{Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for \code{.A} to \code{.Z}. Options in parentheses after the name, such as \code{(MULTILABEL)}, are ignored.}
-\item{\verb{FORMAT X Y name. ...;}}{Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. A width after the name, as in \code{name8.}, is allowed. SAS formats such as \code{8.2} and \verb{$20.}, and formats no \code{VALUE} defines, add no labels. The last \code{FORMAT} to name a variable decides, as in SAS: a later SAS format, or the name with no format (\verb{FORMAT X;}), takes the labels away.}
+\item{\verb{FORMAT X Y name. ...;}}{Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. A width after the name, as in \code{name8.}, is allowed. SAS formats such as \code{8.2} and \verb{$20.}, and formats no \code{VALUE} defines, add no labels. The last \code{FORMAT} to name a variable decides, as in SAS: a later SAS format, or the name with no format (\verb{FORMAT X;}), takes the labels away. \verb{_ALL_}, \verb{_NUMERIC_} and \verb{_CHARACTER_} stand for every variable, every numeric one and every string one, so \verb{FORMAT _ALL_;} takes every variable's labels away.}
 \item{\code{RUN}, \code{QUIT}}{End a \code{PROC} step, without a warning. They do not end the data step.}
 \item{\code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME}}{Ignored, without a warning.}
 \item{\verb{LENGTH X 8;}}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning.}
@@ -95,6 +95,9 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 \item has \code{RECFM=F} or \code{FB} without \code{LRECL}, an \code{LRECL} that is not a
 positive whole number, or a data file whose size is not a whole
 number of \code{RECFM=F} records;
+\item has a second \code{INFILE} whose records differ from the first's:
+fixed-length (\code{RECFM=F} or \code{FB}) rather than lines, or another
+\code{LRECL} (one data file is read, with one record layout);
 \item has a data file whose records need more memory than there is;
 \item compares or assigns text with a character that Windows-1252 has
 not, when the data file is Windows-1252 (a commented recode with

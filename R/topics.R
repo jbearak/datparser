@@ -16,7 +16,7 @@
 #' \item{`X = INPUT(S, w.);`}{Makes a numeric variable `X` from the first `w` bytes of the string variable `S`.}
 #' \item{`LABEL X = 'text' ...;`}{Sets variable labels. The `=` may be left out.}
 #' \item{`PROC FORMAT; VALUE name code = 'text' ...;`}{Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for `.A` to `.Z`. Options in parentheses after the name, such as `(MULTILABEL)`, are ignored.}
-#' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away.}
+#' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away. `_ALL_`, `_NUMERIC_` and `_CHARACTER_` stand for every variable, every numeric one and every string one, so `FORMAT _ALL_;` takes every variable's labels away.}
 #' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step.}
 #' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning.}
 #' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
@@ -82,6 +82,9 @@
 #' - has `RECFM=F` or `FB` without `LRECL`, an `LRECL` that is not a
 #'   positive whole number, or a data file whose size is not a whole
 #'   number of `RECFM=F` records;
+#' - has a second `INFILE` whose records differ from the first's:
+#'   fixed-length (`RECFM=F` or `FB`) rather than lines, or another
+#'   `LRECL` (one data file is read, with one record layout);
 #' - has a data file whose records need more memory than there is;
 #' - compares or assigns text with a character that Windows-1252 has
 #'   not, when the data file is Windows-1252 (a commented recode with
