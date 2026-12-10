@@ -2,6 +2,30 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A `DATA` statement after an `INPUT` gets a warning: every DATA step
+  is read into one data set, so a second step's columns and `IF`
+  statements joined the first's, and the first's `DELETE` dropped its
+  rows, without a word.
+* A commented `PROC FORMAT` step read as code inside a DATA step no
+  longer ends the step: the `IF` statements after it were skipped, so
+  `commented_formats = TRUE` changed values.
+* A variable may be named `THEN`: `IF THEN = 1 THEN X = 8;` was skipped,
+  and a commented recode of it was ignored without a word.
+* A code that a later statement sets some other number keeps its one
+  label: `IF X = 2 THEN X = 3` between two recodes of 9 gave 9's label to
+  a letter no value can take.
+* With `recodes = "tagged"`, a code recoded to `.` skips the letters its
+  format labels: with `.A = 'not asked'`, code 9 took `.a`, labelled
+  "not asked / refused".
+* `FORMAT S $1.` is read as a character format; it was an error.
+* A setup whose lines end in CR alone reads as one with LF: a value
+  label with stray quotes ran into the next line's label.
+* `col_select` naming a column twice, as in `c(First = X, Second = X)`,
+  gives it once by its own name, as haven does; it gave two columns
+  named `X`.
+* A missing `file` or `setup` path is named with its control characters
+  escaped.
+
 * In a Windows-1252 data file, the setup's text in conditions and
   assignments is taken as Windows-1252: `IF S = 'é'` matched no field,
   and an assigned `'é'` came out as `Ã©`. Text that Windows-1252 cannot

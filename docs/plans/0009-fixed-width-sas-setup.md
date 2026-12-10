@@ -104,7 +104,8 @@ string variable in the nine files).
 A tokenizer that knows SAS comments (`/* */` anywhere, including inside
 statements; `*` at the start of a statement, up to `;`), single- and
 double-quoted strings with doubled quotes, and splits statements at `;`
-outside quotes. Tabs and CR are whitespace. Keywords and variable names
+outside quotes. Tabs and CR are whitespace; in a file with CR and no
+LF, each CR ends a line. Keywords and variable names
 match case-insensitively; names keep the case of their first `INPUT`
 spec.
 
@@ -228,7 +229,9 @@ bytes is cut at a character boundary with a warning.
 - `"tagged"`: keep why a value is missing. Per variable, the codes its
   recodes send to `.` take the letters `.a`, `.b`, ... in the order the
   setup first names them, skipping letters the setup writes itself for
-  that variable; letters the setup writes are kept. So 98 and 99
+  that variable and letters its format labels (a code given `.a` would
+  otherwise take `.A`'s label text too); letters the setup writes are
+  kept. So 98 and 99
   recoded together become `.a` and `.b`, the mapping CDC's setup header
   suggests. The same letter can mean different things in different
   variables (1988Preg lists `97 Refused, 98 DK, 99 Not ascertained`; a
