@@ -450,7 +450,8 @@ above, with three differences.
   into statements without error, and is either `PROC FORMAT ...;`
   followed by one or more `VALUE` statements and at most a final `RUN;`
   or `QUIT;`, or one `FORMAT` statement that names at least one
-  variable and format. Any other comment, such as the header that
+  variable and format and leaves no name without a format (so prose
+  such as `FORMAT X f. is an example;` stays a comment). Any other comment, such as the header that
   mentions `PROC FORMAT` in prose, stays a comment. Turned off, every
   comment is a comment and those files have no value labels.
 - **Stray quotes in labels.** The 2006-2010 to 2017-2019 FemResp setups

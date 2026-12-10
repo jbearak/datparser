@@ -1497,7 +1497,9 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let names: Vec<String> = (1..=n).map(|i| format!("V{i}")).collect();
     let input = format!("INPUT {};", names.iter().map(|v| format!("{v} 1-2")).collect::<Vec<_>>().join(" "));
     let labels = format!("LABEL {};", names.iter().map(|v| format!("{v} 'x'")).collect::<Vec<_>>().join(" "));
-    let g = read(&format!("DATA; {input} {input} {labels}"), "12\n", Recodes::Setup);
+    // The first holds its record with `@`, so the second reads the same.
+    let held = format!("{} @;", input.trim_end_matches(';'));
+    let g = read(&format!("DATA; {held} {input} {labels}"), "12\n", Recodes::Setup);
     assert_eq!(g.names.len(), n);
     assert_eq!(g.label("V77"), "x");
     // One warning per name read twice, up to the cap.
@@ -1607,4 +1609,114 @@ fn a_commented_format_with_a_long_name_is_classified_without_copies() {
     let vars = vec!["X"; 20_000].join(" ");
     let e = err(&format!("DATA; INPUT X 1;\n/* FORMAT {vars} {}.; */", "F".repeat(200_000)), "1\n");
     assert!(e.contains("is longer than 32 characters"), "{e}");
+}
+
+#[test]
+fn the_datas_warnings_come_first_and_are_not_crowded_out() {
+    // A setup with more than a thousand warnings of its own hid the
+    // warning that a field was not a number.
+    let g = read(&format!("DATA; INPUT A 1-2; {}", "a; ".repeat(1500)), "1x\n22\n", Recodes::Setup);
+    assert_eq!(g.warnings.len(), 1001);
+    assert_eq!(g.warnings[0].0, WarningKind::NotANumber, "{:?}", g.warnings[0]);
+    assert!(g.warnings[1000].1.contains("only the first 1000 are listed"), "{:?}", g.warnings[1000]);
+    // Then labels with stray quotes, then the rest.
+    let setup = "PROC FORMAT; VALUE f 1=\"a \"b\" c\"; DATA; INPUT A 1-2; FORMAT A f.; junk;";
+    let g = read(setup, "1x\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::NotANumber, WarningKind::ValueLabelQuotes, WarningKind::SkippedStatement]);
+}
+
+#[test]
+fn a_tagged_recode_is_still_dot_to_later_statements() {
+    // With recodes = "tagged", 9 became `.a`, which `IF X = .` no longer
+    // matched, so the same setup gave other values than with "setup".
+    let setup = "DATA; INPUT X 1; IF X = 9 THEN X = .; IF X = . THEN X = 5;";
+    assert_eq!(read(setup, "9\n.\n", Recodes::Setup).nums("X"), [Ok(5.0), Ok(5.0)]);
+    assert_eq!(read(setup, "9\n.\n", Recodes::Tagged).nums("X"), [Ok(5.0), Ok(5.0)]);
+    // A letter left alone is kept, as is one set to `.` again.
+    let setup = "DATA; INPUT X 1; IF X = 9 THEN X = .; IF X = . THEN X = .;";
+    assert_eq!(read(setup, "9\n.\n", Recodes::Tagged).nums("X"), [Err(A), Err(M)]);
+}
+
+#[test]
+fn the_last_format_of_a_variable_decides_its_labels() {
+    // A later SAS format, or `FORMAT X;`, left the labels of an earlier
+    // `FORMAT X f.` in place.
+    for later in ["FORMAT X 8.2;", "FORMAT X;", "FORMAT X $CHAR5.;"] {
+        let g = read(&format!("PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1; FORMAT X f.; {later}"), "1\n", Recodes::Setup);
+        assert_eq!(g.set_of[g.k("X")], "", "{later}");
+    }
+    let g = read("PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1; FORMAT X 8.; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("1".into(), "Yes".into())]);
+}
+
+#[test]
+fn prose_that_mentions_format_stays_a_comment() {
+    let setup = "PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1; /* FORMAT X f. is only an example; */";
+    assert_eq!(read(setup, "1\n", Recodes::Setup).set_of[0], "");
+    let setup = "PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1; /* FORMAT X f.; */";
+    assert_eq!(read(setup, "1\n", Recodes::Setup).value_labels("X"), [("1".into(), "Yes".into())]);
+}
+
+#[test]
+fn a_label_before_input_is_told_from_stray_quotes() {
+    // Before INPUT, B was not yet a name, so `'First' B 'Second'` was
+    // read as one label with stray quotes.
+    let g = read("DATA; LABEL A 'First' B 'Second'; INPUT A 1 B 2;", "12\n", Recodes::Setup);
+    assert_eq!((g.label("A"), g.label("B")), ("First", "Second"));
+}
+
+#[test]
+fn title_and_the_like_can_be_assigned() {
+    let g = read("DATA; INPUT S $ 1; TITLE = INPUT(S, 1.);", "7\n", Recodes::Setup);
+    assert_eq!(g.nums("TITLE"), [Ok(7.0)]);
+}
+
+#[test]
+fn compared_text_loses_only_ascii_blanks() {
+    // The constant lost its no-break space, as a field does not.
+    let setup = "DATA; INPUT S $ 1-3 Y 4; IF S = 'x\u{a0}' THEN Y = 9;";
+    let g = read(setup, "x\u{a0}1\nx  2\n", Recodes::Setup);
+    assert_eq!(g.nums("Y"), [Ok(9.0), Ok(2.0)]);
+}
+
+#[test]
+fn numbers_too_large_for_a_double_are_not_constants() {
+    let g = read("DATA; INPUT X 1; IF X = 1 THEN X = 1e400;", "1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    assert_eq!(g.kinds(), [WarningKind::SkippedStatement]);
+}
+
+#[test]
+fn a_large_code_is_named_whole_in_its_label() {
+    // It was cut to 9223372036854775807, the most an i64 holds.
+    let g = read("DATA; INPUT X 1-21; IF X = 1e20 THEN X = .A;", "100000000000000000000\n", Recodes::Setup);
+    let labels = g.value_labels("X");
+    assert!(labels.iter().all(|l| !l.1.contains("9223372036854775807")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.1.contains("100000000000000000000")), "{labels:?}");
+}
+
+#[test]
+fn a_nul_in_a_label_is_warned_about() {
+    let g = read("PROC FORMAT; VALUE f 1='Pub\0lic'; DATA; INPUT X 1; LABEL X = 'a\0b'; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::NulInString, WarningKind::NulInString], "{:?}", g.warnings);
+    assert!(g.warnings[1].1.contains("VALUE f: the label of 1 holds a NUL byte"), "{:?}", g.warnings);
+}
+
+#[test]
+fn options_that_change_the_records_read_are_warned_about() {
+    let g = read("DATA x(KEEP=A); INPUT A 1 B 2;", "12\n", Recodes::Setup);
+    assert!(g.warnings[0].1.contains("data set options of DATA are ignored"), "{:?}", g.warnings);
+    let g = read("DATA; INFILE 'x' FIRSTOBS=2 DSD; INPUT A 1;", "1\n", Recodes::Setup);
+    assert_eq!(g.warnings.len(), 2, "{:?}", g.warnings);
+    assert!(g.warnings[0].1.contains("INFILE's FIRSTOBS is ignored"), "{:?}", g.warnings);
+    // A second INPUT reads the same record, though SAS would read the next.
+    let g = read("DATA; INPUT A 1; INPUT B 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings[0].1.contains("reads the same record as the one before"), "{:?}", g.warnings);
+    let g = read("DATA; INPUT T 1; IF T = 2 THEN DELETE; ELSE INPUT A 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings[0].1.contains("reads the same record as the one before"), "{:?}", g.warnings);
+    // DSD in the file's place is the file.
+    assert!(read("DATA; INFILE DSD; INPUT A 1;", "1\n", Recodes::Setup).warnings.is_empty());
+    // Held with `@`, as record selection does, it is no warning.
+    let g = read("DATA; INPUT T 1 @; IF T = 2 THEN DELETE; ELSE INPUT A 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }

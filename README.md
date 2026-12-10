@@ -141,7 +141,9 @@ Columns past the end of a short record read as blank, which is `NA`
 for a number.
 
 `col_select` takes column names or a tidyselect expression, and the
-columns come back in the order selected. The reader scans only those
+columns come back in the order selected. Predicates such as
+`where(is.numeric)` are an error: columns are chosen before their
+values are read. The reader scans only those
 columns (and the fields the setup's statements need), and warns about
 bad numbers only in them; the setup's own
 warnings and the check for short records still cover every column.
@@ -295,15 +297,15 @@ setups use. `?datparser_setup` has the full list.
 
 | Statement | Read as |
 |---|---|
-| `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap; two ranges that run into each other, neither inside the other, get a warning. |
-| `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. |
+| `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap; two ranges that run into each other, neither inside the other, get a warning. Every `INPUT` reads the same record; one after an `INPUT` with no trailing `@`, where SAS would read the next record, gets a warning. |
+| `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD` are ignored with a warning. |
 | `IF cond THEN DELETE;` `ELSE INPUT ...;` | Record selection, before `skip` and `n_max` count. |
 | `IF cond THEN X = value;` | Runs: recodes as `recodes` says; other assignments under every mode, if the order rules allow them. |
 | `X = INPUT(S, w.);` | A number made from the first `w` bytes of a string variable. |
 | `LABEL` | Variable labels. |
-| `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. |
+| `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. The last `FORMAT` to name a variable decides its labels, as in SAS. |
 | `RUN`, `QUIT` | End a `PROC` step, without a warning; they do not end the data step. |
-| `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning. |
+| `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning (`TITLE = ...` and the like are assignments). |
 
 A condition compares an `INPUT` variable with a number, a quoted string
 or a missing value (`=`, `^=`, `~=`, `<`, `<=`, `>`, `>=`, or `EQ`,
@@ -312,7 +314,8 @@ joins comparisons with `AND` (`&`), `OR` (`|`) and parentheses.
 
 Skipped with a warning: other procedures, `VALUE` ranges (`1-5`),
 `OTHER`, `LOW` and `HIGH`, character formats, `NOT IN`, other
-assignments, and statements such as `DROP`, `KEEP` or `ARRAY`.
+assignments, statements such as `DROP`, `KEEP` or `ARRAY`, and data set
+options such as `DATA x(KEEP=A);`.
 
 **`DO` blocks are not skipped as a whole.** The reader skips
 `IF A = 1 THEN DO;` and `END;` with a warning, but reads the statements
@@ -344,7 +347,9 @@ in full, and is `NULL` when there were none. The same warning reports
 fields that are not numbers (read as `NA`), records shorter than the
 setup's last column, names that `LABEL`, `FORMAT` or `IF` use but
 `INPUT` does not define, and a read that keeps no record. Those checks
-look at every record the setup keeps, not only the rows returned.
+look at every record the setup keeps, not only the rows returned. The
+messages about the data come first, in the warning and the attribute,
+so that a setup with many warnings of its own cannot hide them.
 
 ```r
 writeLines(c("DATA; INPUT ID 1-3 KIDS 4-5;", "KEEP ID KIDS;"), "keep.sas")
