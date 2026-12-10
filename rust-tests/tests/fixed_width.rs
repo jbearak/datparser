@@ -1918,6 +1918,10 @@ fn a_label_list_naming_an_undefined_variable_keeps_the_others() {
     let g = read("DATA; INPUT X 1 Y 2; LABEL X 'First' GONE \"Gone\" Y \"Last\";", "11\n", Recodes::Setup);
     assert_eq!((g.label("X"), g.label("Y")), ("First", "Last"));
     assert_eq!(g.kinds().iter().filter(|&&k| k == WarningKind::UnknownName).count(), 1);
+    // Without `=`, the label's own name counts.
+    let g = read("DATA; INPUT X 1; LABEL X 'First' GONE \"Gone\";", "1\n", Recodes::Setup);
+    assert_eq!(g.label("X"), "First");
+    assert_eq!(g.kinds(), [WarningKind::UnknownName]);
     // Stray quotes around words that name no variable are still one label.
     let g = read("DATA; INPUT X 1; LABEL X = \"A \" B \" C\";", "1\n", Recodes::Setup);
     assert_eq!(g.label("X"), "A \" B \" C");
@@ -1929,6 +1933,9 @@ fn format_all_reaches_every_variable() {
     let fmt = "PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1 Y 2 S $ 3;";
     let g = read(&format!("{fmt} FORMAT X Y f.; FORMAT _ALL_;"), "11a\n", Recodes::Setup);
     assert_eq!((g.set_of[g.k("X")].as_str(), g.set_of[g.k("Y")].as_str()), ("", ""));
+    // Even when INPUT names a variable _ALL_, as SAS does not allow.
+    let g = read("PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT _ALL_ 1 X 2; FORMAT X f.; FORMAT _ALL_;", "11\n", Recodes::Setup);
+    assert_eq!(g.set_of[g.k("X")], "");
     let g = read(&format!("{fmt} FORMAT _numeric_ f.;"), "11a\n", Recodes::Setup);
     assert_eq!(g.value_labels("Y"), [("1".into(), "Yes".into())]);
 }

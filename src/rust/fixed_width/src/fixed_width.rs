@@ -1460,7 +1460,7 @@ fn parse_setup(
         // SAS's lists of every variable, or every numeric or string one:
         // `FORMAT _ALL_;` takes every variable's labels away.
         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().position(|l| name.eq_ignore_ascii_case(l));
-        if let Some(which) = list.filter(|_| layout.find(&name).is_none()) {
+        if let Some(which) = list {
             for v in layout.vars.iter_mut().filter(|v| which == 0 || v.is_str == (which == 2)) {
                 v.format = fmt.clone();
             }
@@ -1959,11 +1959,14 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
             other => return Err(st.error(&format!("LABEL: expected a name, not {}", other.show()))),
         };
         i += 1;
-        if t.get(i).is_some_and(|x| x.is_sym("=")) {
+        let eq = t.get(i).is_some_and(|x| x.is_sym("="));
+        if eq {
             i += 1;
         }
+        // Without `=`, the name is one of the line's `name 'text'` pairs.
+        let pair = (!eq).then_some(name.as_str());
         match t.get(i) {
-            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, &mut plain_until) {
+            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, pair, &mut plain_until) {
                 Some(last) => {
                     // The text between the first quote and the last, with
                     // no warning: it can change only a variable label
@@ -1987,14 +1990,14 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
 /// words and strings, the last a string, up to the next `name =`, the
 /// statement's end or the end of the string's line. Words and strings
 /// that are all `name 'text'` pairs, one or more naming a variable
-/// already defined, are labels without `=` instead (CDC's 1995
-/// `STRTL069 'AG8 ...'`).
+/// already defined (counting `pair`, the label's own name when it has no
+/// `=`), are labels without `=` instead (CDC's 1995 `STRTL069 'AG8 ...'`).
 ///
 /// A string before `plain_until` has no stray quotes. When the answer is
 /// no, it is no for every later string before where the search stopped,
 /// which this sets `plain_until` to: what follows each of them is the
 /// same search's tail, so a line of many labels is searched once.
-fn stray_quotes(st: &Statement, i: usize, layout: &Layout, plain_until: &mut usize) -> Option<usize> {
+fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, plain_until: &mut usize) -> Option<usize> {
     if i < *plain_until {
         return None;
     }
@@ -2014,7 +2017,8 @@ fn stray_quotes(st: &Statement, i: usize, layout: &Layout, plain_until: &mut usi
     // name not defined is warned about like any other.
     let labels = rest.len() % 2 == 0
         && rest.chunks(2).all(|p| matches!(p[0], Tok::Word(_)) && matches!(p[1], Tok::Str(_)))
-        && rest.chunks(2).any(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some()));
+        && (pair.is_some_and(|n| layout.find(n).is_some())
+            || rest.chunks(2).any(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some())));
     if !matches!(rest.last(), Some(Tok::Str(_))) || labels {
         *plain_until = j;
         return None;
