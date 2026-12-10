@@ -2799,9 +2799,10 @@ impl LabelKey {
 }
 
 fn number_text(x: f64) -> String {
-    // Past 2^63 the cast would saturate; such a number prints whole anyway.
-    if x.fract() == 0.0 && x.abs() < 9_223_372_036_854_775_808.0 {
-        format!("{}", x as i64)
+    // Every digit of a whole number, however large (`{}` would round
+    // past 2^53 to the shortest text that reads back), and 0 for -0.
+    if x.fract() == 0.0 {
+        format!("{:.0}", x + 0.0)
     } else {
         format!("{x}")
     }
@@ -2962,6 +2963,8 @@ mod tests {
         assert_eq!(number_text(9223372036854774784.0), "9223372036854774784");
         assert_eq!(number_text(1e20), "100000000000000000000");
         assert_eq!(number_text(-0.0), "0");
+        assert_eq!(number_text(-9223372036854775808.0), "-9223372036854775808");
+        assert_eq!(number_text(9223372036854777856.0), "9223372036854777856");
         assert_eq!(number_text(1.5), "1.5");
     }
 }
