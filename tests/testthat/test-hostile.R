@@ -82,3 +82,31 @@ test_that("reads that would take too long or too much memory are refused", {
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "bytes of value labels")
   expect_length(attr(read_fixed_width(f[["data"]], f[["setup"]], col_select = 1:2)$V2, "labels"), 1000)
 })
+
+test_that("a FIFO or a device is refused, not read until R hangs", {
+  skip_on_os("windows")
+  f <- hostile_files("DATA; INPUT A 1;", "1")
+  fifo <- file.path(dirname(f[["data"]]), "fifo")
+  skip_if(system2("mkfifo", shQuote(fifo)) != 0, "no mkfifo")
+  # In a fresh R with a time limit: a FIFO that is read would block.
+  out <- fresh_r(sprintf(
+    'for (p in list(c(%1$s, %2$s), c(%3$s, %1$s), c("/dev/null", %2$s))) {
+       cat(tryCatch({datparser::read_fixed_width(p[1], p[2]); "read"}, error = conditionMessage), "\n")
+     }',
+    encodeString(fifo, quote = '"'), encodeString(f[["setup"]], quote = '"'), encodeString(f[["data"]], quote = '"')
+  ), timeout = 60)
+  expect_identical(sum(grepl("not a regular file", out)), 3L, info = paste(out, collapse = "\n"))
+})
+
+test_that("no rows or no columns are read without touching R's empty vectors", {
+  f <- hostile_files("DATA; INPUT A 1 B 2;", c("12", "34"))
+  df <- read_fixed_width(f[["data"]], f[["setup"]], n_max = 0)
+  expect_identical(dim(df), c(0L, 2L))
+  df <- read_fixed_width(f[["data"]], f[["setup"]], col_select = character(0))
+  expect_identical(dim(df), c(2L, 0L))
+})
+
+test_that("a name longer than 32 characters is refused", {
+  f <- hostile_files(paste0("DATA; INPUT ", strrep("A", 33), " 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "longer than 32 characters")
+})

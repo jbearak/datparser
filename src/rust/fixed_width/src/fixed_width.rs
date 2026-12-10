@@ -153,6 +153,15 @@ const MAX_DEPTH: usize = 64;
 /// warning says there are more.
 const MAX_OVERLAP_WARNINGS: usize = 100;
 
+/// The longest name a setup may hold, in bytes: the limit SAS and Stata
+/// set. Names are copied per variable and into warnings, so a longer one
+/// would let a small setup take memory in proportion to its square.
+const MAX_NAME: usize = 32;
+
+/// The most warnings a read gives; past them, one warning says there are
+/// more.
+const MAX_WARNINGS: usize = 1000;
+
 /// What [`scan_columns`] learns of one wanted variable.
 struct ColumnScan {
     k: usize,
@@ -285,7 +294,14 @@ impl<'d> FixedWidth<'d> {
             let keep: Vec<bool> = layout.assigns.iter().map(|a| a.comment.is_none()).collect();
             layout.retain_assigns(&keep);
         } else {
+            // Each list stops at the cap on its own; together they get
+            // one cap and one message saying there are more.
+            let more = !comment_warnings.is_empty() && warnings.len() + comment_warnings.len() > MAX_WARNINGS;
             warnings.extend(comment_warnings);
+            if more {
+                warnings.truncate(MAX_WARNINGS);
+                warn(&mut warnings, WarningKind::SkippedStatement, String::new());
+            }
         }
         let n = layout.vars.len();
         let wanted: Vec<bool> = match columns {
@@ -446,7 +462,14 @@ impl<'d> FixedWidth<'d> {
 }
 
 fn warn(warnings: &mut Vec<FixedWidthWarning>, kind: WarningKind, message: String) {
-    warnings.push(FixedWidthWarning { kind, message });
+    match warnings.len().cmp(&MAX_WARNINGS) {
+        std::cmp::Ordering::Less => warnings.push(FixedWidthWarning { kind, message }),
+        std::cmp::Ordering::Equal => warnings.push(FixedWidthWarning {
+            kind,
+            message: format!("there are more warnings; only the first {MAX_WARNINGS} are listed"),
+        }),
+        std::cmp::Ordering::Greater => {}
+    }
 }
 
 /// The UTF-8 byte order mark, which some editors write at the start of
@@ -588,7 +611,8 @@ enum Item {
 /// is read as code. With `commented_recodes`, every other block comment
 /// between statements, and every `* ... ;` comment statement, is kept as
 /// an [`Item::Comment`].
-fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented_recodes: bool) -> Result<Vec<Item>> {
+/// With `long_names` false, a name longer than [`MAX_NAME`] is an error.
+fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented_recodes: bool, long_names: bool) -> Result<Vec<Item>> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut toks: Vec<Tok> = Vec::new();
@@ -610,8 +634,10 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
             i += 1;
         } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
             let body = i + 2;
-            let end = (body..b.len()).find(|&j| b[j] == b'*' && b.get(j + 1) == Some(&b'/')).unwrap_or(b.len());
-            let between = toks.is_empty() && close.is_none() && end < b.len();
+            let Some(end) = (body..b.len()).find(|&j| b[j] == b'*' && b.get(j + 1) == Some(&b'/')) else {
+                return Err(Error::invalid(format!("setup {}: a /* comment is not closed", Loc { file, line })));
+            };
+            let between = toks.is_empty() && close.is_none();
             if commented_formats && between && commented_format(&src[body..end]) {
                 close = Some(end);
                 i = body;
@@ -647,6 +673,15 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 start_line = line;
             }
             let (tok, next) = token(b, i, Loc { file, line })?;
+            if let Tok::Word(w) = &tok {
+                if w.len() > MAX_NAME && !long_names {
+                    return Err(Error::invalid(format!(
+                        "setup {}: the name {}... is longer than {MAX_NAME} characters, the most SAS allows",
+                        Loc { file, line },
+                        &w[..MAX_NAME]
+                    )));
+                }
+            }
             spans.push(Span { start: i, end: next, line });
             line += b[i..next].iter().filter(|&&c| c == b'\n').count();
             toks.push(tok);
@@ -661,7 +696,9 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
 
 /// The statements of `src`, with no comment read as code.
 fn plain_statements(src: &str) -> Result<Vec<Statement>> {
-    Ok(statements(src, None, false, false)?
+    // Only to tell what a comment holds: a long name is an error when the
+    // statements are read as code.
+    Ok(statements(src, None, false, false, true)?
         .into_iter()
         .filter_map(|item| match item {
             Item::Statement(st) => Some(st),
@@ -741,8 +778,8 @@ fn commented_format(body: &str) -> bool {
             !values.is_empty() && values.iter().all(|s| s.toks[0].is_word("VALUE"))
         }
         [format] if format.toks[0].is_word("FORMAT") => {
-            let mut pairs = Vec::new();
-            parse_format(format, &mut pairs).is_ok() && !pairs.is_empty()
+            let mut any = false;
+            format_pairs(format, |_, _| any = true).is_ok() && any
         }
         _ => false,
     }
@@ -963,7 +1000,7 @@ fn parse_setup(
     let several = texts.len() > 1;
     let mut items = Vec::new();
     for (k, src) in texts.iter().enumerate() {
-        items.extend(statements(src, several.then_some(k + 1), commented_formats, commented_recodes)?);
+        items.extend(statements(src, several.then_some(k + 1), commented_formats, commented_recodes, false)?);
     }
     let mut layout = Layout::default();
     let mut in_format = false;
@@ -1482,6 +1519,9 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
         match layout.find(&name) {
             Some(k) => {
                 let var = &mut layout.vars[k];
+                if var.from.is_some() {
+                    return Err(st.error(&format!("INPUT reads {name}, which an earlier INPUT(...) makes")));
+                }
                 if var.is_str != is_str {
                     return Err(st.error(&format!("INPUT reads {name} both as a string and as a number")));
                 }
@@ -1590,14 +1630,21 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `FORMAT names fmt. names fmt. ...`. Formats are kept by lower-case
 /// name; ones no `VALUE` defines are ignored later.
 fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
+    format_pairs(st, |n, f| out.push((st.loc, n.to_string(), f.to_ascii_lowercase())))
+}
+
+/// `FORMAT`'s pairs of a variable and the format it is given, each to
+/// `each`, copying nothing: a comment is classified by this before its
+/// names' lengths are checked.
+fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, &'t str)) -> Result<()> {
     let t = &st.toks;
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
     let mut i = 1;
     while i < t.len() {
         match (&t[i], t.get(i + 1)) {
             (Tok::Word(f), Some(Tok::Missing(SYSTEM))) => {
                 for n in names.drain(..) {
-                    out.push((st.loc, n, f.to_ascii_lowercase()));
+                    each(n, f);
                 }
                 i += 2;
             }
@@ -1612,7 +1659,7 @@ fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, String)>) -> Result<
                 i += 1 + t.get(i + 1).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
             (Tok::Word(n), _) => {
-                names.push(n.clone());
+                names.push(n);
                 i += 1;
             }
             (other, _) => return Err(st.error(&format!("FORMAT: unexpected {}", other.show()))),
@@ -2402,13 +2449,17 @@ impl Program {
                 continue;
             }
             let format = var.format.as_ref().and_then(|f| layout.formats.get(f).map(|o| (f, o)));
-            let recoded: Vec<(f64, u8)> = self.steps[k]
-                .iter()
-                .flat_map(|s| match s {
-                    Step::Recode(r) => r.codes.clone(),
-                    Step::Set { .. } => Vec::new(),
-                })
-                .collect();
+            // The codes recoded, each once: a record that one recode sends
+            // to a letter (or `.`) is not changed by a later one, unless a
+            // statement in between assigns the variable.
+            let mut recoded: Vec<(f64, u8)> = Vec::new();
+            let mut done: HashSet<u64> = HashSet::new();
+            for step in &self.steps[k] {
+                match step {
+                    Step::Recode(r) => recoded.extend(r.codes.iter().filter(|&&(x, _)| done.insert(code_key(x)))),
+                    Step::Set { .. } => done.clear(),
+                }
+            }
             let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>()));
             if let Some(&set) = key.as_ref().and_then(|key| memo.get(key)) {
                 of[k] = set;
@@ -2559,7 +2610,8 @@ fn number_text(x: f64) -> String {
 /// below `.a` to `.z`.
 fn order(a: (f64, u8), b: (f64, u8)) -> std::cmp::Ordering {
     match (a.1, b.1) {
-        (0, 0) => a.0.total_cmp(&b.0),
+        // `+ 0.0` makes -0 equal to 0, as in recodes.
+        (0, 0) => (a.0 + 0.0).total_cmp(&(b.0 + 0.0)),
         (0, _) => std::cmp::Ordering::Greater,
         (_, 0) => std::cmp::Ordering::Less,
         (x, y) => x.cmp(&y),

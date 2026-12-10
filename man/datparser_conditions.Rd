@@ -44,6 +44,8 @@ means the data file is not the one the setup describes;
 \item no record kept.
 }
 
+After 1,000 warnings, one message says there are more.
+
 The last four look at every record the setup keeps, not only the
 rows \code{skip} and \code{n_max} return. The counts of fields that are not
 numbers or hold a NUL cover only the columns \code{col_select} picks; the check for

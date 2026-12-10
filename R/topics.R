@@ -76,14 +76,15 @@
 #' - uses an `INPUT` form other than column input, such as pointer
 #'   controls (`@10 X 2.`), informats (`X 8.2`) or list input (`X $`);
 #' - reads the same name as a string and as a number;
-#' - has a quoted string that is not closed, or a `LABEL` or `VALUE`
-#'   whose text is not a quoted string;
+#' - has a quoted string or a `/*` comment that is not closed, or a
+#'   `LABEL` or `VALUE` whose text is not a quoted string;
+#' - has a name longer than 32 characters, the most SAS allows;
 #' - has `RECFM=F` or `FB` without a positive whole `LRECL`, or a data
 #'   file whose size is not a whole number of such records;
 #' - has an `INPUT` column or an `LRECL` past 4,294,967,295;
 #' - sets a number to text, or a string to a number;
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`
-#'   already defines;
+#'   already defines, or `INPUT` reads a variable that `INPUT()` made;
 #' - runs statements in an order whose result the reader cannot give.
 #'   The reader runs each variable's statements in setup order, so a
 #'   condition may not read a variable that an earlier statement
@@ -297,6 +298,8 @@ NULL
 #'   `LRECL`, if that is smaller), which often
 #'   means the data file is not the one the setup describes;
 #' - no record kept.
+#'
+#' After 1,000 warnings, one message says there are more.
 #'
 #' The last four look at every record the setup keeps, not only the
 #' rows `skip` and `n_max` return. The counts of fields that are not
