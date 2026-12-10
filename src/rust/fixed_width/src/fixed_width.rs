@@ -662,17 +662,27 @@ impl Statement {
     fn code(&self) -> String {
         // Only the tokens that can show: a statement of millions would
         // otherwise be written out whole to show 80 characters.
+        // A token is cut too, as one may be megabytes long.
         let mut s = String::new();
+        let mut n = 0;
         for (i, t) in self.toks.iter().enumerate() {
-            if s.chars().count() > 80 {
+            if n > 80 {
                 break;
             }
             if i > 0 {
                 s.push(' ');
+                n += 1;
             }
-            s.push_str(&t.show());
+            let shown: Cow<str> = match t {
+                Tok::Word(w) | Tok::Num(w) | Tok::Sym(w) => Cow::Borrowed(w),
+                _ => Cow::Owned(t.show()),
+            };
+            for c in shown.chars().take(81 - n.min(81)) {
+                s.push(c);
+                n += 1;
+            }
         }
-        if s.chars().count() > 80 {
+        if n > 80 {
             s = s.chars().take(77).collect::<String>() + "...";
         }
         format!("{s};")
@@ -738,7 +748,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 return Err(Error::invalid(format!("setup {}: a /* comment is not closed", Loc { file, line })));
             };
             let between = toks.is_empty() && close.is_none();
-            if commented_formats && between && commented_format(&src[body..end]) {
+            if commented_formats && between && commented_format(&src[body..end])? {
                 close = Some(end);
                 i = body;
             } else {
@@ -797,6 +807,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         }
     }
     if !toks.is_empty() {
+        room(&mut out)?;
         out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, comment: None }));
     }
     Ok(out)
@@ -819,22 +830,26 @@ fn push_comment(out: &mut Vec<Item>, unit: Unit) -> Result<()> {
 /// takes up to about that many times its size.
 fn room<T>(v: &mut Vec<T>) -> Result<()> {
     if v.len() == v.capacity() {
-        v.try_reserve(1).map_err(|_| Error::invalid("the setup file's statements do not fit in memory"))?;
+        v.try_reserve(1).map_err(|_| Error::invalid(NO_ROOM))?;
     }
     Ok(())
 }
+
+/// The error of [`room`].
+const NO_ROOM: &str = "the setup file's statements do not fit in memory";
 
 /// The statements of `src`, with no comment read as code.
 fn plain_statements(src: &str) -> Result<Vec<Statement>> {
     // Only to tell what a comment holds: a long name is an error when the
     // statements are read as code.
-    Ok(statements(src, None, false, false, true)?
-        .into_iter()
-        .filter_map(|item| match item {
-            Item::Statement(st) => Some(st),
-            Item::Comment(_) => None,
-        })
-        .collect())
+    let mut out = Vec::new();
+    for item in statements(src, None, false, false, true)? {
+        if let Item::Statement(st) = item {
+            room(&mut out)?;
+            out.push(st);
+        }
+    }
+    Ok(out)
 }
 
 /// The comment `src[start..end]`, which begins on `line`, split on raw
@@ -898,13 +913,17 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
 /// Whether a block comment's text, ignoring whitespace, is a `PROC FORMAT`
 /// step (`PROC FORMAT;`, `VALUE` statements, and an optional `RUN;` or
 /// `QUIT;`) or one `FORMAT` statement. A comment that only mentions them
-/// is not.
-fn commented_format(body: &str) -> bool {
+/// is not. Running out of memory is an error, not a comment.
+fn commented_format(body: &str) -> Result<bool> {
     if !body.trim_end().ends_with(';') {
-        return false;
+        return Ok(false);
     }
-    let Ok(stmts) = plain_statements(body) else { return false };
-    match stmts.as_slice() {
+    let stmts = match plain_statements(body) {
+        Ok(stmts) => stmts,
+        Err(e) if e.message == NO_ROOM => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    let format = match stmts.as_slice() {
         [proc, rest @ ..] if proc.toks[0].is_word("PROC") && proc.toks.get(1).is_some_and(|t| t.is_word("FORMAT")) => {
             let values = match rest {
                 [values @ .., last] if last.toks.len() == 1 && (last.toks[0].is_word("RUN") || last.toks[0].is_word("QUIT")) => values,
@@ -927,7 +946,8 @@ fn commented_format(body: &str) -> bool {
                 && !bare
         }
         _ => false,
-    }
+    };
+    Ok(format)
 }
 
 /// The token starting at `b[i]` and the index after it.
@@ -1207,6 +1227,7 @@ fn parse_setup(
         if items.is_empty() {
             items = more;
         } else {
+            items.try_reserve(more.len()).map_err(|_| Error::invalid(NO_ROOM))?;
             items.extend(more);
         }
     }
