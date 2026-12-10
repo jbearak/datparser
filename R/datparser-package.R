@@ -87,7 +87,9 @@
 #' records (24 bytes each), the text of every kept record for each string
 #' column selected, and the columns it returns. `col_select` cuts both
 #' the scan and the columns. `skip` and `n_max` cut only the columns
-#' returned. Every kept record is still scanned. On the files above, a
+#' returned. Every kept record is still scanned. A read that would take
+#' far more work or memory than the files' sizes call for stops with an
+#' error (see "What stops it" in [datparser_setup]). On the files above, a
 #' full read peaked at 288 MB and 255 MB above R's own use, `n_max = 0`
 #' at 147 MB and 89 MB, and five columns at 133 MB and 87 MB.
 #'

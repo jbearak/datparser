@@ -76,6 +76,8 @@ pub enum WarningKind {
     ShortRecords,
     /// No record was kept.
     NoRecords,
+    /// String fields holding a NUL byte, which R ends the string at.
+    NulInString,
 }
 
 /// Something the reader did that the caller should know about.
@@ -105,6 +107,50 @@ pub struct FixedWidth<'d> {
 /// on one thread: a thread costs more than such a file takes.
 const SCAN_PARALLEL: usize = 1 << 20;
 
+/// The most work [`FixedWidth::read`] does for a data file of `bytes`
+/// bytes, counted as [`Program::cost`] counts it: eight for each byte,
+/// and at least 2^28. A record is at least one byte (its line end), and
+/// a variable at least one column of it, so a setup whose variables each
+/// read their own columns, as CDC's do, costs about one for each byte
+/// of data, plus a few for each recode. Without a bound, a data file of
+/// a few megabytes of empty lines read through a setup of many
+/// variables, or of conditions with long `OR` lists, would take
+/// gigabytes or minutes: every variable has a value in every record,
+/// blank past the record's end.
+fn work_allowance(bytes: usize) -> usize {
+    (1usize << 28).max(bytes.saturating_mul(8))
+}
+
+/// The most value-label bytes, as [`label_cost`] counts them, that the
+/// columns read may carry together, for a setup of `bytes` bytes: four
+/// for each byte of setup, and at least 64 MiB. Each column carries its
+/// own copy of its labels, so without a bound one `VALUE` statement
+/// applied by `FORMAT` to thousands of variables would make a setup of a
+/// few hundred kilobytes take gigabytes.
+fn label_allowance(bytes: usize) -> usize {
+    (64usize << 20).max(bytes.saturating_mul(4))
+}
+
+/// What a set of value labels costs to hand to R, per column that uses
+/// it: its texts and a few words for each label.
+fn label_cost(labels: &[ValueLabel]) -> usize {
+    labels.iter().map(|l| 16 + l.text.len()).sum()
+}
+
+/// The highest column, and `LRECL`, a setup may give: no fixed-width
+/// file has records of 4 GiB, and a bound keeps every sum of positions
+/// within `usize`.
+const MAX_COLUMN: usize = u32::MAX as usize;
+
+/// The most nested parentheses a condition may have. Each level is a
+/// call of the parser and of every walk of the condition, so deeper ones
+/// would overflow the stack.
+const MAX_DEPTH: usize = 64;
+
+/// The most `OverlappingColumns` warnings a setup gives; past them, one
+/// warning says there are more.
+const MAX_OVERLAP_WARNINGS: usize = 100;
+
 /// What [`scan_columns`] learns of one wanted variable.
 struct ColumnScan {
     k: usize,
@@ -113,6 +159,9 @@ struct ColumnScan {
     strings: Option<Vec<String>>,
     /// Fields that are not numbers, and the record number of the first.
     bad: (usize, usize),
+    /// String fields holding a NUL byte, and the record number of the
+    /// first.
+    nul: (usize, usize),
 }
 
 /// Read the variables `cols` of every kept record, record by record (a
@@ -126,12 +175,22 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
             stats: Stats::default(),
             strings: vars[k].is_str.then(|| Vec::with_capacity(kept.len())),
             bad: (0, 0),
+            nul: (0, 0),
         })
         .collect();
     for rec in kept {
         for c in &mut out {
             match &mut c.strings {
-                Some(s) => s.push(decode(program.string(data, rec, c.k), utf8)),
+                Some(s) => {
+                    let bytes = program.string(data, rec, c.k);
+                    if bytes.contains(&0) {
+                        if c.nul.0 == 0 {
+                            c.nul.1 = rec.number;
+                        }
+                        c.nul.0 += 1;
+                    }
+                    s.push(decode(bytes, utf8));
+                }
                 None => {
                     let (v, code, invalid) = program.number(data, rec, c.k);
                     if invalid {
@@ -153,6 +212,9 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
 pub struct FixedWidthSetup {
     layout: Layout,
     warnings: Vec<FixedWidthWarning>,
+    /// The setup files' size, which bounds the value labels a read gives
+    /// (`label_allowance`).
+    bytes: usize,
 }
 
 impl FixedWidthSetup {
@@ -192,7 +254,8 @@ impl FixedWidthSetup {
         let mut warnings = Vec::new();
         let texts: Vec<Cow<str>> = setups.iter().map(|s| text(s)).collect();
         let layout = parse_setup(&texts, commented_formats, commented_recodes, &mut warnings)?;
-        Ok(FixedWidthSetup { layout, warnings })
+        let bytes = setups.iter().map(|s| s.len()).sum();
+        Ok(FixedWidthSetup { layout, warnings, bytes })
     }
 
     /// The names of the variables the setup defines, in order.
@@ -214,7 +277,7 @@ impl<'d> FixedWidth<'d> {
         recodes: Recodes,
         columns: Option<&[usize]>,
     ) -> Result<(Self, Vec<FixedWidthWarning>)> {
-        let FixedWidthSetup { mut layout, mut warnings } = setup;
+        let FixedWidthSetup { mut layout, mut warnings, bytes: setup_bytes } = setup;
         let comment_warnings = std::mem::take(&mut layout.comment_warnings);
         if recodes == Recodes::None {
             let keep: Vec<bool> = layout.assigns.iter().map(|a| a.comment.is_none()).collect();
@@ -236,7 +299,25 @@ impl<'d> FixedWidth<'d> {
         let records = split_records(&data, &layout)?;
         let utf8 = std::str::from_utf8(&data).is_ok();
         let program = Program::new(layout, recodes, &mut warnings)?;
+        // What the read will cost: record selection on every record, then
+        // each wanted variable of each kept record.
+        let allowance = work_allowance(data.len());
+        let too_much = |what: &str| {
+            Error::invalid(format!(
+                "{what} would take more than {allowance} steps, the most read_fixed_width takes for a data file of {} bytes; \
+                 read fewer columns",
+                data.len()
+            ))
+        };
+        let select_cost = program.layout.deletes.iter().map(Cond::size).sum::<usize>();
+        if records.len().saturating_mul(select_cost) > allowance {
+            return Err(too_much("selecting the records"));
+        }
         let kept: Vec<Rec> = records.into_iter().filter(|r| program.keep(&data, r)).collect();
+        let row_cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(program.cost(k)));
+        if kept.len().saturating_mul(row_cost) > allowance {
+            return Err(too_much(&format!("reading {} records of the columns asked for", kept.len())));
+        }
         if kept.is_empty() {
             warn(&mut warnings, WarningKind::NoRecords, "no record of the data file was kept".into());
         }
@@ -258,6 +339,7 @@ impl<'d> FixedWidth<'d> {
         let mut stats = vec![Stats::default(); n];
         let mut strings: Vec<Option<Vec<String>>> = vec![None; n];
         let mut bad: Vec<(usize, usize)> = vec![(0, 0); n];
+        let mut nul: Vec<(usize, usize)> = vec![(0, 0); n];
         let cols: Vec<usize> = (0..n).filter(|&k| wanted[k]).collect();
         let small = kept.len().saturating_mul(cols.len()) < SCAN_PARALLEL && !crate::threads::small_for_tests();
         let workers = if small { 1 } else { crate::threads::resolve(0).min(cols.len()).max(1) };
@@ -275,6 +357,7 @@ impl<'d> FixedWidth<'d> {
             stats[c.k] = c.stats;
             strings[c.k] = c.strings;
             bad[c.k] = c.bad;
+            nul[c.k] = c.nul;
         }
         for (k, &(count, first)) in bad.iter().enumerate() {
             if count > 0 {
@@ -285,7 +368,16 @@ impl<'d> FixedWidth<'d> {
                 );
             }
         }
-        let sets = program.value_label_sets()?;
+        for (k, &(count, first)) in nul.iter().enumerate() {
+            if count > 0 {
+                warn(
+                    &mut warnings,
+                    WarningKind::NulInString,
+                    format!("{}: {count} values hold a NUL byte, where R's strings end (the first in record {first} of the data file)", layout.vars[k].name),
+                );
+            }
+        }
+        let sets = program.value_label_sets(&wanted, label_allowance(setup_bytes))?;
         Ok((FixedWidth { data, program, kept, stats, strings, sets }, warnings))
     }
 
@@ -331,8 +423,7 @@ impl<'d> FixedWidth<'d> {
     /// A numeric variable's value labels, `.a` to `.z` among them, or
     /// `None`.
     pub fn value_labels(&self, k: usize) -> Option<&ValueLabelSet> {
-        let name = &self.sets.names[k];
-        (!name.is_empty()).then(|| self.sets.sets.iter().find(|s| &s.name == name)).flatten()
+        self.sets.of[k].map(|i| &self.sets.sets[i])
     }
 
     /// A numeric variable's value in a row (from 0) and its missing code:
@@ -352,8 +443,14 @@ fn warn(warnings: &mut Vec<FixedWidthWarning>, kind: WarningKind, message: Strin
     warnings.push(FixedWidthWarning { kind, message });
 }
 
-/// A file's text: UTF-8 when it all is, windows-1252 otherwise.
+/// The UTF-8 byte order mark, which some editors write at the start of
+/// a file.
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
+/// A file's text: UTF-8 when it all is, windows-1252 otherwise. A UTF-8
+/// byte order mark at the start is not part of it.
 fn text(bytes: &[u8]) -> Cow<'_, str> {
+    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(s) => Cow::Borrowed(s),
         Err(_) => Cow::Owned(windows_1252(bytes)),
@@ -743,21 +840,21 @@ enum Op {
     Ge,
 }
 
+/// A condition. `AND` and `OR` hold all their operands in one list, so
+/// that a long `OR` or `IN` list is not a deep tree: only parentheses
+/// nest, at most [`MAX_DEPTH`] deep.
 #[derive(Debug, Clone)]
 enum Cond {
     Cmp { var: usize, op: Op, value: Const },
-    And(Box<Cond>, Box<Cond>),
-    Or(Box<Cond>, Box<Cond>),
+    And(Vec<Cond>),
+    Or(Vec<Cond>),
 }
 
 impl Cond {
     fn vars(&self, out: &mut Vec<usize>) {
         match self {
             Cond::Cmp { var, .. } => out.push(*var),
-            Cond::And(a, b) | Cond::Or(a, b) => {
-                a.vars(out);
-                b.vars(out);
-            }
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().for_each(|c| c.vars(out)),
         }
     }
 
@@ -768,8 +865,25 @@ impl Cond {
                 out.push(*v);
                 true
             }
-            Cond::Or(a, b) => a.recode_codes(target, out) && b.recode_codes(target, out),
+            Cond::Or(cs) => cs.iter().all(|c| c.recode_codes(target, out)),
             _ => false,
+        }
+    }
+
+    /// The comparisons it makes, at most: what testing it costs.
+    fn size(&self) -> usize {
+        match self {
+            Cond::Cmp { .. } => 1,
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().map(Cond::size).sum(),
+        }
+    }
+
+    /// `cs` joined by `OR`, or the one condition.
+    fn or(mut cs: Vec<Cond>) -> Cond {
+        if cs.len() == 1 {
+            cs.pop().unwrap()
+        } else {
+            Cond::Or(cs)
         }
     }
 }
@@ -863,6 +977,8 @@ fn parse_setup(
     let mut labels: Vec<(Loc, String, String)> = Vec::new();
     let mut formats: Vec<(Loc, String, String)> = Vec::new();
     let mut duplicates: Vec<String> = Vec::new();
+    // The variables in `duplicates`.
+    let mut seen: HashSet<usize> = HashSet::new();
     for item in &items {
         let st = match item {
             Item::Statement(st) => st,
@@ -924,12 +1040,12 @@ fn parse_setup(
         match head.as_str() {
             "INFILE" => parse_infile(st, &mut layout)?,
             "INPUT" => {
-                parse_input(st, &st.toks[1..], &mut layout, &mut duplicates)?;
+                parse_input(st, &st.toks[1..], &mut layout, &mut duplicates, &mut seen)?;
                 saw_input = true;
                 step_input = true;
             }
             "ELSE" if was_after_delete && st.toks.get(1).is_some_and(|t| t.is_word("INPUT")) => {
-                parse_input(st, &st.toks[2..], &mut layout, &mut duplicates)?;
+                parse_input(st, &st.toks[2..], &mut layout, &mut duplicates, &mut seen)?;
                 step_input = true;
             }
             "LABEL" => parse_label(st, st.src(texts), &layout, &mut labels)?,
@@ -981,18 +1097,68 @@ fn overlaps(layout: &Layout, warnings: &mut Vec<FixedWidthWarning>) {
     let mut spans: Vec<(usize, usize, &str)> =
         layout.vars.iter().filter_map(|v| v.cols.map(|(a, b)| (a, b, v.name.as_str()))).collect();
     spans.sort_by_key(|&(a, b, _)| (a, b));
+    let ends = MaxTree::new(spans.iter().map(|s| s.1).collect());
+    let mut shown = 0;
     for (i, &(a1, b1, n1)) in spans.iter().enumerate() {
-        // Sorted by start, a later span overlaps this one while it starts
-        // by `b1`, and straddles it if it also starts and ends later.
-        for &(a2, b2, n2) in spans[i + 1..].iter().take_while(|&&(a2, _, _)| a2 <= b1) {
-            if a1 < a2 && b1 < b2 {
+        // Sorted by start, the spans that start after this one and by its
+        // end are `lo..hi`; those of them that end after it straddle it.
+        let lo = i + 1 + spans[i + 1..].partition_point(|s| s.0 <= a1);
+        let hi = spans.partition_point(|s| s.0 <= b1);
+        let mut from = lo;
+        while let Some(j) = ends.first_above(from, hi, b1) {
+            let (a2, b2, n2) = spans[j];
+            if shown == MAX_OVERLAP_WARNINGS {
                 warn(
                     warnings,
                     WarningKind::OverlappingColumns,
-                    format!("INPUT reads {n1} from {} and {n2} from {}; they share {}", cols(a1, b1), cols(a2, b2), cols(a2, b1)),
+                    format!("INPUT reads more pairs of variables from overlapping columns; only the first {MAX_OVERLAP_WARNINGS} are listed"),
                 );
+                return;
             }
+            warn(
+                warnings,
+                WarningKind::OverlappingColumns,
+                format!("INPUT reads {n1} from {} and {n2} from {}; they share {}", cols(a1, b1), cols(a2, b2), cols(a2, b1)),
+            );
+            shown += 1;
+            from = j + 1;
         }
+    }
+}
+
+/// The largest of a list of numbers over any range of it, found in time
+/// logarithmic in its length: a segment tree.
+struct MaxTree {
+    /// Leaves from `size`; each node above holds the larger of its two.
+    tree: Vec<usize>,
+    size: usize,
+}
+
+impl MaxTree {
+    fn new(values: Vec<usize>) -> Self {
+        let size = values.len().next_power_of_two();
+        let mut tree = vec![0; 2 * size];
+        tree[size..size + values.len()].copy_from_slice(&values);
+        for i in (1..size).rev() {
+            tree[i] = tree[2 * i].max(tree[2 * i + 1]);
+        }
+        MaxTree { tree, size }
+    }
+
+    /// The first index in `lo..hi` whose value is above `x`.
+    fn first_above(&self, lo: usize, hi: usize, x: usize) -> Option<usize> {
+        self.search(1, 0, self.size, lo, hi, x)
+    }
+
+    fn search(&self, node: usize, a: usize, b: usize, lo: usize, hi: usize, x: usize) -> Option<usize> {
+        if b <= lo || hi <= a || self.tree[node] <= x {
+            return None;
+        }
+        if b - a == 1 {
+            return Some(a);
+        }
+        let mid = (a + b) / 2;
+        self.search(2 * node, a, mid, lo, hi, x).or_else(|| self.search(2 * node + 1, mid, b, lo, hi, x))
     }
 }
 
@@ -1084,7 +1250,7 @@ fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign
         _ if var.is_str => Const::Str(String::new()),
         _ => return Err(format!("it sets the number {} to text", var.name)),
     };
-    let mut p = CondParser { t: &t[1..then], i: 0, layout, unknown: None };
+    let mut p = CondParser::new(&t[1..then], layout);
     match p.or() {
         Ok(cond) if p.i == p.t.len() => Ok(Assign { loc: st.loc, target, cond, value, comment: Some(st.show()) }),
         _ => Err(match p.unknown {
@@ -1107,16 +1273,18 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
     if keep.iter().all(|&k| k) {
         return Ok(());
     }
-    let mut named: Vec<Vec<f64>> = vec![Vec::new(); layout.vars.len()];
+    let mut named: Vec<HashSet<u64>> = vec![HashSet::new(); layout.vars.len()];
     for a in layout.assigns.iter().filter(|a| a.comment.is_none()) {
         let mut codes = Vec::new();
         if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
-            named[a.target].extend(codes);
+            named[a.target].extend(codes.iter().map(|&x| code_key(x)));
         }
     }
+    let mut order = OrderCheck::new(layout);
     for i in 0..keep.len() {
         let a = &mut layout.assigns[i];
         if a.comment.is_none() {
+            order.pass(a);
             continue;
         }
         let mut codes = Vec::new();
@@ -1125,24 +1293,21 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
         // `codes` part way before saying so).
         let mut claim = Vec::new();
         if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
-            let fresh: Vec<f64> = codes.iter().copied().filter(|x| !named[a.target].contains(x)).collect();
+            let fresh: Vec<f64> = codes.iter().copied().filter(|&x| !named[a.target].contains(&code_key(x))).collect();
             if fresh.is_empty() {
                 continue;
             }
             if fresh.len() < codes.len() {
-                a.cond = fresh
-                    .iter()
-                    .map(|&x| Cond::Cmp { var: a.target, op: Op::Eq, value: Const::Num(x) })
-                    .reduce(|c, d| Cond::Or(Box::new(c), Box::new(d)))
-                    .unwrap();
+                a.cond = Cond::or(fresh.iter().map(|&x| Cond::Cmp { var: a.target, op: Op::Eq, value: Const::Num(x) }).collect());
             }
             claim = fresh;
         }
-        keep[i] = true;
-        if check_order(layout, &keep).is_ok() {
-            named[layout.assigns[i].target].extend(claim);
+        let a = &layout.assigns[i];
+        if order.admits(layout, i, a) {
+            keep[i] = true;
+            order.pass(a);
+            named[a.target].extend(claim.iter().map(|&x| code_key(x)));
         } else {
-            keep[i] = false;
             let message = format!(
                 "skipped commented {} (with it, the data-step order is one the reader does not run)",
                 layout.assigns[i].comment.as_deref().unwrap()
@@ -1175,7 +1340,10 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         }
         i += 1;
     }
-    let mut labels: Vec<ValueLabel> = Vec::new();
+    // A key given again replaces its label, which moves to the end: the
+    // place of each key's label in `labels`.
+    let mut labels: Vec<Option<ValueLabel>> = Vec::new();
+    let mut at: HashMap<(u8, u64), usize> = HashMap::new();
     while i < t.len() {
         let eq = (i..t.len()).find(|&j| t[j].is_sym("=")).ok_or_else(|| st.error(&format!("VALUE {name}: a value has no label")))?;
         let key = &t[i..eq];
@@ -1212,9 +1380,11 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
                     );
                 }
                 e.text = text;
-                let same = |l: &ValueLabel| l.missing == e.missing && (l.missing != 0 || l.value == e.value);
-                labels.retain(|l| !same(l));
-                labels.push(e);
+                let key = if e.missing != 0 { (e.missing, 0) } else { (0, code_key(e.value)) };
+                if let Some(old) = at.insert(key, labels.len()) {
+                    labels[old] = None;
+                }
+                labels.push(Some(e));
             }
             None => {
                 let shown: Vec<String> = key.iter().map(Tok::show).collect();
@@ -1226,7 +1396,7 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
             }
         }
     }
-    layout.formats.insert(name.to_ascii_lowercase(), (name, labels));
+    layout.formats.insert(name.to_ascii_lowercase(), (name, labels.into_iter().flatten().collect()));
     Ok(())
 }
 
@@ -1243,7 +1413,11 @@ fn parse_infile(st: &Statement, layout: &mut Layout) -> Result<()> {
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             match t.get(i + 2) {
                 Some(Tok::Num(n)) => {
-                    layout.lrecl = Some(n.parse().map_err(|_| st.error("LRECL is not a whole number"))?);
+                    let l: usize = n.parse().map_err(|_| st.error("LRECL is not a whole number"))?;
+                    if l > MAX_COLUMN {
+                        return Err(st.error(&format!("LRECL={l} is more than {MAX_COLUMN}")));
+                    }
+                    layout.lrecl = Some(l);
                 }
                 _ => return Err(st.error("LRECL is not a whole number")),
             }
@@ -1259,7 +1433,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout) -> Result<()> {
 }
 
 /// Column specs `name [$] start[-end]`, then an optional trailing `@`.
-fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut Vec<String>) -> Result<()> {
+fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut Vec<String>, seen: &mut HashSet<usize>) -> Result<()> {
     let mut i = 0;
     let unsupported = |i: usize| {
         let rest: Vec<String> = t[i..].iter().take(4).map(Tok::show).collect();
@@ -1297,6 +1471,9 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
         if start == 0 || end < start {
             return Err(st.error(&format!("INPUT {name}: columns {start}-{end} are not a range")));
         }
+        if end > MAX_COLUMN {
+            return Err(st.error(&format!("INPUT {name}: column {end} is past {MAX_COLUMN}, the last a record may have")));
+        }
         match layout.find(&name) {
             Some(k) => {
                 let var = &mut layout.vars[k];
@@ -1304,7 +1481,7 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
                     return Err(st.error(&format!("INPUT reads {name} both as a string and as a number")));
                 }
                 var.cols = Some((start, end));
-                if !duplicates.contains(&var.name) {
+                if seen.insert(k) {
                     duplicates.push(var.name.clone());
                 }
             }
@@ -1322,6 +1499,7 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
 fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
     let t = &st.toks;
     let mut i = 1;
+    let mut plain_until = 0;
     while i < t.len() {
         let name = match &t[i] {
             Tok::Word(n) => n.clone(),
@@ -1332,7 +1510,7 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
             i += 1;
         }
         match t.get(i) {
-            Some(Tok::Str(s)) => match stray_quotes(st, i, layout) {
+            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, &mut plain_until) {
                 Some(last) => {
                     // The text between the first quote and the last, with
                     // no warning: it can change only a variable label
@@ -1357,23 +1535,33 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
 /// statement's end or the end of the string's line. Words and strings
 /// that are all `name 'text'` pairs naming variables already defined are
 /// labels without `=` instead (CDC's 1995 `STRTL069 'AG8 ...'`).
-fn stray_quotes(st: &Statement, i: usize, layout: &Layout) -> Option<usize> {
+///
+/// A string before `plain_until` has no stray quotes. When the answer is
+/// no, it is no for every later string before where the search stopped,
+/// which this sets `plain_until` to: what follows each of them is the
+/// same search's tail, so a line of many labels is searched once.
+fn stray_quotes(st: &Statement, i: usize, layout: &Layout, plain_until: &mut usize) -> Option<usize> {
+    if i < *plain_until {
+        return None;
+    }
     let t = &st.toks;
     let line = st.spans[i].line;
     let mut j = i + 1;
     while j < t.len() && st.spans[j].line == line && !(matches!(t[j], Tok::Word(_)) && t.get(j + 1).is_some_and(|x| x.is_sym("="))) {
         if !matches!(t[j], Tok::Word(_) | Tok::Str(_)) {
+            *plain_until = j;
             return None;
         }
         j += 1;
     }
     let rest = &t[i + 1..j];
-    if !matches!(rest.last(), Some(Tok::Str(_))) {
-        return None;
-    }
     let labels = rest.len() % 2 == 0
         && rest.chunks(2).all(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some()) && matches!(p[1], Tok::Str(_)));
-    (!labels).then_some(j - 1)
+    if !matches!(rest.last(), Some(Tok::Str(_))) || labels {
+        *plain_until = j;
+        return None;
+    }
+    Some(j - 1)
 }
 
 /// For a value label whose text has stray quotes, such as
@@ -1444,7 +1632,7 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     let Some(then) = t.iter().position(|x| x.is_word("THEN")) else {
         return skip(warnings);
     };
-    let mut p = CondParser { t: &t[1..then], i: 0, layout, unknown: None };
+    let mut p = CondParser::new(&t[1..then], layout);
     let cond = match p.or() {
         Ok(c) if p.i == p.t.len() => c,
         _ => {
@@ -1495,31 +1683,42 @@ struct CondParser<'a> {
     i: usize,
     layout: &'a Layout,
     unknown: Option<String>,
+    /// The parentheses open around the token at `i`.
+    depth: usize,
 }
 
-impl CondParser<'_> {
+impl<'a> CondParser<'a> {
+    fn new(t: &'a [Tok], layout: &'a Layout) -> Self {
+        CondParser { t, i: 0, layout, unknown: None, depth: 0 }
+    }
+
     fn or(&mut self) -> std::result::Result<Cond, ()> {
-        let mut c = self.and()?;
+        let mut cs = vec![self.and()?];
         while self.t.get(self.i).is_some_and(|x| x.is_word("OR") || x.is_sym("|")) {
             self.i += 1;
-            c = Cond::Or(Box::new(c), Box::new(self.and()?));
+            cs.push(self.and()?);
         }
-        Ok(c)
+        Ok(Cond::or(cs))
     }
 
     fn and(&mut self) -> std::result::Result<Cond, ()> {
-        let mut c = self.atom()?;
+        let mut cs = vec![self.atom()?];
         while self.t.get(self.i).is_some_and(|x| x.is_word("AND") || x.is_sym("&")) {
             self.i += 1;
-            c = Cond::And(Box::new(c), Box::new(self.atom()?));
+            cs.push(self.atom()?);
         }
-        Ok(c)
+        Ok(if cs.len() == 1 { cs.pop().unwrap() } else { Cond::And(cs) })
     }
 
     fn atom(&mut self) -> std::result::Result<Cond, ()> {
         if self.t.get(self.i).is_some_and(|x| x.is_sym("(")) {
+            if self.depth == MAX_DEPTH {
+                return Err(());
+            }
             self.i += 1;
+            self.depth += 1;
             let c = self.or()?;
+            self.depth -= 1;
             if !self.t.get(self.i).is_some_and(|x| x.is_sym(")")) {
                 return Err(());
             }
@@ -1570,19 +1769,18 @@ impl CondParser<'_> {
             return Err(());
         }
         self.i += 1;
-        let mut c = Cond::Cmp { var, op: Op::Eq, value: self.value(var)? };
+        let mut cs = vec![Cond::Cmp { var, op: Op::Eq, value: self.value(var)? }];
         loop {
             match self.t.get(self.i) {
                 Some(x) if x.is_sym(")") => {
                     self.i += 1;
-                    return Ok(c);
+                    return Ok(Cond::or(cs));
                 }
                 Some(x) if x.is_sym(",") => self.i += 1,
                 Some(x) if x.is_sym("-") || x.is_sym("+") => return Err(()),
                 _ => {}
             }
-            let cmp = Cond::Cmp { var, op: Op::Eq, value: self.value(var)? };
-            c = Cond::Or(Box::new(c), Box::new(cmp));
+            cs.push(Cond::Cmp { var, op: Op::Eq, value: self.value(var)? });
         }
     }
 
@@ -1632,12 +1830,81 @@ fn parse_assign_input(st: &Statement, layout: &mut Layout, warnings: &mut Vec<Fi
     Ok(())
 }
 
+/// A code as a key: equal codes (`0` and `-0` among them) have equal
+/// keys.
+fn code_key(x: f64) -> u64 {
+    (x + 0.0).to_bits()
+}
+
+/// [`check_order`] for one commented statement at a time, in setup
+/// order, given that the statements kept so far pass it: whether keeping
+/// statement `i` too still does. Only live statements follow `i`
+/// (commented ones are decided in order), so it fails only if `i`'s
+/// condition reads a variable made by `INPUT()` or assigned by a kept
+/// statement before it, or if `i` assigns a variable that a later live
+/// statement's condition reads, that `INPUT()` reads after `i`, or that
+/// a record selection reads.
+struct OrderCheck {
+    /// Targets of the statements kept before the one being decided.
+    assigned: HashSet<usize>,
+    /// Per variable, the last live statement whose condition reads it and
+    /// that assigns another variable.
+    last_reader: HashMap<usize, usize>,
+    /// Per variable `INPUT()` reads, the fewest statements before one
+    /// such `INPUT()`.
+    first_made: HashMap<usize, usize>,
+    /// Variables a record selection reads.
+    selected: HashSet<usize>,
+}
+
+impl OrderCheck {
+    fn new(layout: &Layout) -> Self {
+        let mut last_reader = HashMap::new();
+        for (j, a) in layout.assigns.iter().enumerate().filter(|(_, a)| a.comment.is_none()) {
+            let mut vars = Vec::new();
+            a.cond.vars(&mut vars);
+            for v in vars.into_iter().filter(|&v| v != a.target) {
+                last_reader.insert(v, j);
+            }
+        }
+        let mut first_made: HashMap<usize, usize> = HashMap::new();
+        for &(made, before) in &layout.made {
+            let e = first_made.entry(layout.vars[made].from.unwrap().0).or_insert(before);
+            *e = (*e).min(before);
+        }
+        let mut selected = Vec::new();
+        layout.deletes.iter().for_each(|c| c.vars(&mut selected));
+        OrderCheck { assigned: HashSet::new(), last_reader, first_made, selected: selected.into_iter().collect() }
+    }
+
+    /// Note a kept statement, in setup order.
+    fn pass(&mut self, a: &Assign) {
+        self.assigned.insert(a.target);
+    }
+
+    fn admits(&self, layout: &Layout, i: usize, a: &Assign) -> bool {
+        let mut vars = Vec::new();
+        a.cond.vars(&mut vars);
+        let reads_ok = vars.iter().all(|&v| layout.vars[v].from.is_none() && (v == a.target || !self.assigned.contains(&v)));
+        let t = a.target;
+        reads_ok
+            && self.last_reader.get(&t).is_none_or(|&j| j < i)
+            && self.first_made.get(&t).is_none_or(|&b| b > i)
+            && !self.selected.contains(&t)
+    }
+}
+
 /// The order rule of plan 0009: a condition names only `INPUT`
 /// variables no earlier statement assigns (apart from the target), and
 /// `INPUT(src)` comes after every statement assigning `src`.
 fn check_order(layout: &Layout, keep: &[bool]) -> Result<()> {
     let kept = |from: usize| layout.assigns[from..].iter().zip(&keep[from..]).filter(|(_, &k)| k).map(|(a, _)| a);
     let mut assigned: HashSet<usize> = HashSet::new();
+    // Per variable, the index of the last kept statement assigning it.
+    let mut last: HashMap<usize, usize> = HashMap::new();
+    for (i, a) in layout.assigns.iter().enumerate().filter(|&(i, _)| keep[i]) {
+        last.insert(a.target, i);
+    }
     for a in kept(0) {
         let mut vars = Vec::new();
         a.cond.vars(&mut vars);
@@ -1654,6 +1921,9 @@ fn check_order(layout: &Layout, keep: &[bool]) -> Result<()> {
     }
     for &(made, before) in &layout.made {
         let src = layout.vars[made].from.unwrap().0;
+        if last.get(&src).is_none_or(|&i| i < before) {
+            continue;
+        }
         if let Some(a) = kept(before).find(|a| a.target == src) {
             return Err(Error::invalid(format!(
                 "setup {}: unsupported data-step order: {} is assigned after INPUT() reads it",
@@ -1685,29 +1955,35 @@ struct Rec {
     number: usize,
 }
 
+/// The data file's records. A UTF-8 byte order mark at the start is not
+/// part of the first. Records end at LF or CRLF, or at CR in a file that
+/// has no LF (as old Mac editors wrote them), which would otherwise be
+/// one record.
 fn split_records(data: &[u8], layout: &Layout) -> Result<Vec<Rec>> {
     let mut out = Vec::new();
+    let first = if data.starts_with(BOM) { BOM.len() } else { 0 };
     if layout.fixed {
         let l = layout.lrecl.unwrap_or(1);
-        if data.len() % l != 0 {
+        let len = data.len() - first;
+        if len % l != 0 {
             return Err(Error::invalid(format!(
-                "the data file's {} bytes are not whole records of LRECL={l}: {} bytes are left over",
-                data.len(),
-                data.len() % l
+                "the data file's {len} bytes are not whole records of LRECL={l}: {} bytes are left over",
+                len % l
             )));
         }
-        out.extend((0..data.len() / l).map(|i| Rec { start: i * l, end: (i + 1) * l, number: i + 1 }));
+        out.extend((0..len / l).map(|i| Rec { start: first + i * l, end: first + (i + 1) * l, number: i + 1 }));
         return Ok(out);
     }
-    let mut start = 0;
+    let eol = if !data.contains(&b'\n') && data.contains(&b'\r') { b'\r' } else { b'\n' };
+    let mut start = first;
     while start < data.len() {
-        let nl = data[start..].iter().position(|&c| c == b'\n').map_or(data.len(), |p| start + p);
+        let nl = data[start..].iter().position(|&c| c == eol).map_or(data.len(), |p| start + p);
         let mut end = nl;
         if end > start && data[end - 1] == b'\r' {
             end -= 1;
         }
         if let Some(l) = layout.lrecl {
-            end = end.min(start + l);
+            end = end.min(start.saturating_add(l));
         }
         out.push(Rec { start, end, number: out.len() + 1 });
         start = nl + 1;
@@ -1717,8 +1993,8 @@ fn split_records(data: &[u8], layout: &Layout) -> Result<Vec<Rec>> {
 
 /// A field's bytes, blanks trimmed; columns past the record are blank.
 fn field<'d>(data: &'d [u8], rec: &Rec, (start, end): (usize, usize)) -> &'d [u8] {
-    let a = (rec.start + start - 1).min(rec.end);
-    let b = (rec.start + end).min(rec.end);
+    let a = (rec.start.saturating_add(start - 1)).min(rec.end);
+    let b = (rec.start.saturating_add(end)).min(rec.end);
     data[a..b].trim_ascii()
 }
 
@@ -1757,7 +2033,38 @@ enum Step {
     /// `IF cond THEN v = value`.
     Set { cond: Cond, value: Const },
     /// A recode: the codes and the missing code each becomes.
-    Recode(Vec<(f64, u8)>),
+    Recode(Recode),
+}
+
+/// A recode's codes, and the missing code each becomes. A long list is
+/// also kept sorted, to find a value in it without reading it all.
+struct Recode {
+    codes: Vec<(f64, u8)>,
+    /// By [`code_key`]'s value, the first of each code; empty for a
+    /// short list.
+    sorted: Vec<(f64, u8)>,
+}
+
+impl Recode {
+    fn new(codes: Vec<(f64, u8)>) -> Self {
+        let mut sorted = Vec::new();
+        if codes.len() > 8 {
+            sorted = codes.iter().map(|&(x, m)| (x + 0.0, m)).collect();
+            // Stable, so that the first of equal codes stays first.
+            sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            sorted.dedup_by(|b, a| a.0.total_cmp(&b.0).is_eq());
+        }
+        Recode { codes, sorted }
+    }
+
+    /// The missing code `v` becomes, if it is one of the codes.
+    fn find(&self, v: f64) -> Option<u8> {
+        if self.sorted.is_empty() {
+            return self.codes.iter().find(|&&(x, _)| x == v).map(|&(_, m)| m);
+        }
+        let v = v + 0.0;
+        self.sorted.binary_search_by(|(x, _)| x.total_cmp(&v)).ok().map(|i| self.sorted[i].1)
+    }
 }
 
 struct Program {
@@ -1784,7 +2091,12 @@ impl Program {
                     if c != SYSTEM {
                         written.insert(c);
                     } else if a.cond.recode_codes(a.target, &mut codes) {
+                        // Past 26 codes the letters cannot suffice, so
+                        // more need not be counted (or searched).
                         for code in codes {
+                            if order.len() > missing::LAST as usize {
+                                break;
+                            }
                             if !order.contains(&code) {
                                 order.push(code);
                             }
@@ -1846,15 +2158,31 @@ impl Program {
             };
             let step = match (recode, recodes) {
                 (Some(_), Recodes::None) => continue,
-                (Some(c), Recodes::Tagged) if c == SYSTEM => Step::Recode(
+                (Some(c), Recodes::Tagged) if c == SYSTEM => Step::Recode(Recode::new(
                     codes.iter().map(|&x| (x, letters[a.target].iter().find(|l| l.0 == x).map_or(SYSTEM, |l| l.1))).collect(),
-                ),
-                (Some(c), _) => Step::Recode(codes.iter().map(|&x| (x, c)).collect()),
+                )),
+                (Some(c), _) => Step::Recode(Recode::new(codes.iter().map(|&x| (x, c)).collect())),
                 (None, _) => Step::Set { cond: a.cond.clone(), value: a.value.clone() },
             };
             steps[a.target].push(step);
         }
         Ok(Program { layout, steps })
+    }
+
+    /// What reading variable `k` of one record costs: one, and the
+    /// comparisons of its statements (a recode counts one), and for a
+    /// variable made by `INPUT()`, those of the string it reads.
+    fn cost(&self, k: usize) -> usize {
+        let steps = self.steps[k].iter().fold(1usize, |sum, step| {
+            sum.saturating_add(match step {
+                Step::Set { cond, .. } => cond.size(),
+                Step::Recode(_) => 1,
+            })
+        });
+        match self.layout.vars[k].from {
+            Some((src, _)) => steps.saturating_add(self.cost(src)),
+            None => steps,
+        }
     }
 
     /// Whether a record is kept: no `IF ... THEN DELETE` holds for it.
@@ -1913,9 +2241,9 @@ impl Program {
                         };
                     }
                 }
-                Step::Recode(codes) => {
+                Step::Recode(recode) => {
                     if c == NOT_MISSING {
-                        if let Some(&(_, m)) = codes.iter().find(|&&(x, _)| x == v) {
+                        if let Some(m) = recode.find(v) {
                             (v, c) = (0.0, m);
                         }
                     }
@@ -1928,8 +2256,8 @@ impl Program {
     /// Whether `cond` holds; `current` is the target's value so far.
     fn test(&self, data: &[u8], rec: &Rec, cond: &Cond, current: Option<(usize, Val)>) -> bool {
         match cond {
-            Cond::And(a, b) => self.test(data, rec, a, current) && self.test(data, rec, b, current),
-            Cond::Or(a, b) => self.test(data, rec, a, current) || self.test(data, rec, b, current),
+            Cond::And(cs) => cs.iter().all(|c| self.test(data, rec, c, current)),
+            Cond::Or(cs) => cs.iter().any(|c| self.test(data, rec, c, current)),
             Cond::Cmp { var, op, value } => {
                 let v = match current {
                     Some((k, v)) if k == *var => v,
@@ -1954,95 +2282,152 @@ impl Program {
         }
     }
 
-    /// The value-label sets and each variable's set name (plan 0009).
-    fn value_label_sets(&self) -> Result<Sets> {
+    /// The value-label sets of the variables `wanted`, and each one's set
+    /// (plan 0009). Fails if their columns would carry more than
+    /// `allowance` bytes of labels, as [`label_cost`] counts them.
+    fn value_label_sets(&self, wanted: &[bool], allowance: usize) -> Result<Sets> {
         let layout = &self.layout;
         let mut reserved: HashSet<String> = layout.format_names.clone();
-        let mut by_content: HashMap<(String, Vec<LabelKey>), String> = HashMap::new();
+        let mut by_content: HashMap<(String, Vec<LabelKey>), usize> = HashMap::new();
         let mut taken: HashSet<String> = HashSet::new();
-        let mut sets = Vec::new();
-        let mut names = Vec::with_capacity(layout.vars.len());
+        // Per lower-case base name, the first suffix not yet tried.
+        let mut next_suffix: HashMap<String, usize> = HashMap::new();
+        // The set of a format with a list of recoded codes: variables that
+        // share both share a set, so it is made once.
+        let mut memo: HashMap<SetKey, Option<usize>> = HashMap::new();
+        let mut sets: Vec<ValueLabelSet> = Vec::new();
+        let mut costs: Vec<usize> = Vec::new();
+        let mut of = vec![None; layout.vars.len()];
+        let mut spent = 0usize;
         for (k, var) in layout.vars.iter().enumerate() {
-            let original = var.format.as_ref().and_then(|f| layout.formats.get(f));
-            if var.is_str {
-                names.push(String::new());
+            if !wanted[k] || var.is_str {
                 continue;
             }
+            let format = var.format.as_ref().and_then(|f| layout.formats.get(f).map(|o| (f, o)));
             let recoded: Vec<(f64, u8)> = self.steps[k]
                 .iter()
                 .flat_map(|s| match s {
-                    Step::Recode(codes) => codes.clone(),
+                    Step::Recode(r) => r.codes.clone(),
                     Step::Set { .. } => Vec::new(),
                 })
                 .collect();
-            let base = match original {
-                Some((name, _)) => name.clone(),
-                None => var.name.clone(),
-            };
-            let mut labels: Vec<ValueLabel> = original.map(|o| o.1.clone()).unwrap_or_default();
-            if !recoded.is_empty() {
-                let text_of = |x: f64| labels.iter().find(|l| l.missing == 0 && l.value == x).map(|l| l.text.clone());
-                let mut moved: Vec<(u8, Vec<(f64, String)>)> = Vec::new();
-                for &(x, m) in &recoded {
-                    if m == SYSTEM {
-                        continue;
-                    }
-                    let text = text_of(x).unwrap_or_else(|| number_text(x));
-                    match moved.iter_mut().find(|e| e.0 == m) {
-                        Some(e) => {
-                            if !e.1.iter().any(|t| t.0 == x) {
-                                e.1.push((x, text));
-                            }
-                        }
-                        None => moved.push((m, vec![(x, text)])),
-                    }
-                }
-                labels.retain(|l| l.missing != 0 || !recoded.iter().any(|r| r.0 == l.value));
-                for (m, mut texts) in moved {
-                    texts.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let mut text: Vec<String> = labels.iter().filter(|l| l.missing == m).map(|l| l.text.clone()).collect();
-                    text.extend(texts.into_iter().map(|t| t.1));
-                    labels.retain(|l| l.missing != m);
-                    labels.push(ValueLabel { value: f64::NAN, missing: m, text: text.join(" / ") });
-                }
-            }
-            if labels.is_empty() {
-                names.push(String::new());
-                continue;
-            }
-            let content: Vec<LabelKey> = labels.iter().map(LabelKey::of).collect();
-            let key = (base.to_ascii_lowercase(), content);
-            if let Some(name) = by_content.get(&key) {
-                names.push(name.clone());
-                continue;
-            }
-            let name = if !taken.contains(&base.to_ascii_lowercase())
-                && (original.is_some() || !reserved.contains(&base.to_ascii_lowercase()))
-            {
-                base.clone()
+            let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>()));
+            if let Some(&set) = key.as_ref().and_then(|key| memo.get(key)) {
+                of[k] = set;
             } else {
-                (2..)
-                    .map(|i| {
-                        let suffix = format!("_{i}");
-                        let keep = base.chars().take(32 - suffix.len()).collect::<String>();
-                        keep + &suffix
-                    })
-                    .find(|n| !taken.contains(&n.to_ascii_lowercase()) && !reserved.contains(&n.to_ascii_lowercase()))
-                    .unwrap()
-            };
-            taken.insert(name.to_ascii_lowercase());
-            reserved.insert(name.to_ascii_lowercase());
-            by_content.insert(key, name.clone());
-            sets.push(ValueLabelSet { name: name.clone(), labels });
-            names.push(name);
+                let original = format.map(|(_, o)| o);
+                let base = match original {
+                    Some((name, _)) => name.clone(),
+                    None => var.name.clone(),
+                };
+                let labels = derived_labels(original.map_or(&[][..], |o| o.1.as_slice()), &recoded);
+                let set = if labels.is_empty() {
+                    None
+                } else {
+                    let content: Vec<LabelKey> = labels.iter().map(LabelKey::of).collect();
+                    let lower = base.to_ascii_lowercase();
+                    let content_key = (lower.clone(), content);
+                    if let Some(&set) = by_content.get(&content_key) {
+                        Some(set)
+                    } else {
+                        let name = if !taken.contains(&lower) && (original.is_some() || !reserved.contains(&lower)) {
+                            base.clone()
+                        } else {
+                            // Names below `next_suffix` were taken or
+                            // reserved, and still are.
+                            let mut i = next_suffix.get(&lower).copied().unwrap_or(2);
+                            let name = loop {
+                                let suffix = format!("_{i}");
+                                let n = base.chars().take(32 - suffix.len()).collect::<String>() + &suffix;
+                                i += 1;
+                                let n_lower = n.to_ascii_lowercase();
+                                if !taken.contains(&n_lower) && !reserved.contains(&n_lower) {
+                                    break n;
+                                }
+                            };
+                            next_suffix.insert(lower.clone(), i);
+                            name
+                        };
+                        taken.insert(name.to_ascii_lowercase());
+                        reserved.insert(name.to_ascii_lowercase());
+                        by_content.insert(content_key, sets.len());
+                        costs.push(label_cost(&labels));
+                        sets.push(ValueLabelSet { name, labels });
+                        Some(sets.len() - 1)
+                    }
+                };
+                if let Some(key) = key {
+                    memo.insert(key, set);
+                }
+                of[k] = set;
+            }
+            if let Some(set) = of[k] {
+                spent = spent.saturating_add(costs[set]);
+                if spent > allowance {
+                    return Err(Error::invalid(format!(
+                        "the columns read would carry more than {allowance} bytes of value labels; \
+                         read fewer columns, or fewer that share a long VALUE list"
+                    )));
+                }
+            }
         }
-        Ok(Sets { sets, names })
+        Ok(Sets { sets, of })
     }
+}
+
+/// A format's name (lower case) and a list of recoded codes (by
+/// [`code_key`]) with the letters they become: what a variable's set
+/// follows from.
+type SetKey = (String, Vec<(u64, u8)>);
+
+/// Codes a recode sends to one letter: the letter, each code with its
+/// text, and the codes' keys.
+type Moved = (u8, Vec<(f64, String)>, HashSet<u64>);
+
+/// A variable's value labels: those of its format, `original`, with each
+/// code a recode sends to a letter moved to that letter (its text joined
+/// with others sent there), and each sent to `.` dropped.
+fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)]) -> Vec<ValueLabel> {
+    let mut labels: Vec<ValueLabel> = original.to_vec();
+    if recoded.is_empty() {
+        return labels;
+    }
+    let mut texts: HashMap<u64, &str> = HashMap::new();
+    for l in original.iter().filter(|l| l.missing == 0) {
+        texts.entry(code_key(l.value)).or_insert(&l.text);
+    }
+    // Per letter: the codes sent to it with their texts, and their keys.
+    let mut moved: Vec<Moved> = Vec::new();
+    for &(x, m) in recoded {
+        if m == SYSTEM {
+            continue;
+        }
+        let text = texts.get(&code_key(x)).map_or_else(|| number_text(x), |t| t.to_string());
+        match moved.iter_mut().find(|e| e.0 == m) {
+            Some(e) => {
+                if e.2.insert(code_key(x)) {
+                    e.1.push((x, text));
+                }
+            }
+            None => moved.push((m, vec![(x, text)], HashSet::from([code_key(x)]))),
+        }
+    }
+    let recoded_keys: HashSet<u64> = recoded.iter().map(|&(x, _)| code_key(x)).collect();
+    labels.retain(|l| l.missing != 0 || !recoded_keys.contains(&code_key(l.value)));
+    for (m, mut texts, _) in moved {
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut text: Vec<String> = labels.iter().filter(|l| l.missing == m).map(|l| l.text.clone()).collect();
+        text.extend(texts.into_iter().map(|t| t.1));
+        labels.retain(|l| l.missing != m);
+        labels.push(ValueLabel { value: f64::NAN, missing: m, text: text.join(" / ") });
+    }
+    labels
 }
 
 struct Sets {
     sets: Vec<ValueLabelSet>,
-    names: Vec<String>,
+    /// Per variable, its set in `sets`.
+    of: Vec<Option<usize>>,
 }
 
 /// A value label, comparable.

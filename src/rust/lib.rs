@@ -8,10 +8,11 @@
 //! passes through a Rust frame, and the table is freed either way.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use fixed_width::{missing, threads, FixedWidth, FixedWidthSetup, Recodes, StorageType, ValueLabel};
+use fixed_width::{missing, threads, FixedWidth, FixedWidthSetup, Recodes, StorageType, ValueLabel, ValueLabelSet};
 
 /// R's NA_real_: a NaN whose low word is 1954.
 const NA_BITS: u64 = 0x7ff0_0000_0000_07a2;
@@ -33,9 +34,11 @@ fn r_double(value: f64, code: u8) -> f64 {
 pub struct Table {
     fw: FixedWidth<'static>,
     warnings: Vec<String>,
-    /// Per variable, its value labels in code order (numbers, then `.a`
-    /// to `.z`), for the variables read.
-    labels: Vec<Vec<ValueLabel>>,
+    /// The value-label sets of the variables read, each in code order
+    /// (numbers, then `.a` to `.z`), and per variable the one it uses:
+    /// variables that share a set share one copy.
+    sets: Vec<Vec<ValueLabel>>,
+    set_of: Vec<Option<usize>>,
 }
 
 /// A parsed setup, and its variables' names.
@@ -52,13 +55,33 @@ unsafe fn c_str(p: *const c_char) -> String {
     }
 }
 
-/// Copy `msg` into the C buffer `err` of `len` bytes, NUL-terminated.
+/// A message as R shows it: control characters (which could move a
+/// terminal's cursor or set its title, from text in a crafted setup) and
+/// the characters that reorder text on screen written as `\u{..}`.
+fn plain(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    for c in msg.chars() {
+        if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Copy `msg` into the C buffer `err` of `len` bytes, NUL-terminated, cut
+/// at a character's start.
 unsafe fn set_err(err: *mut c_char, len: usize, msg: &str) {
     if err.is_null() || len == 0 {
         return;
     }
+    let msg = plain(msg);
     let bytes = msg.as_bytes();
-    let n = bytes.len().min(len - 1);
+    let mut n = bytes.len().min(len - 1);
+    while !msg.is_char_boundary(n) {
+        n -= 1;
+    }
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
     *err.add(n) = 0;
 }
@@ -141,19 +164,25 @@ pub unsafe extern "C" fn datparser_read(
             .collect::<Result<_, _>>()?;
         let (fw, warnings) = FixedWidth::read(setup.setup, Cow::Owned(data), mode, Some(&cols))
             .map_err(|e| e.to_string())?;
-        let mut labels = vec![Vec::new(); fw.ncols()];
+        let mut sets: Vec<Vec<ValueLabel>> = Vec::new();
+        let mut set_of = vec![None; fw.ncols()];
+        let mut index: HashMap<*const ValueLabelSet, usize> = HashMap::new();
         for &k in &cols {
             if let Some(set) = fw.value_labels(k) {
-                let mut l = set.labels.clone();
-                l.sort_by(|a, b| match (a.missing, b.missing) {
-                    (0, 0) => a.value.total_cmp(&b.value),
-                    (x, y) => x.cmp(&y),
+                let i = *index.entry(set as *const ValueLabelSet).or_insert_with(|| {
+                    let mut l = set.labels.clone();
+                    l.sort_by(|a, b| match (a.missing, b.missing) {
+                        (0, 0) => a.value.total_cmp(&b.value),
+                        (x, y) => x.cmp(&y),
+                    });
+                    sets.push(l);
+                    sets.len() - 1
                 });
-                labels[k] = l;
+                set_of[k] = Some(i);
             }
         }
-        let warnings = warnings.into_iter().map(|w| w.message).collect();
-        *out = Box::into_raw(Box::new(Table { fw, warnings, labels }));
+        let warnings = warnings.into_iter().map(|w| plain(&w.message)).collect();
+        *out = Box::into_raw(Box::new(Table { fw, warnings, sets, set_of }));
         Ok(())
     })
 }
@@ -343,7 +372,31 @@ pub unsafe extern "C" fn datparser_string(t: *const Table, k: usize, row: usize,
 /// `t` came from `datparser_read`; `k` is a variable it read.
 #[no_mangle]
 pub unsafe extern "C" fn datparser_nlabels(t: *const Table, k: usize) -> usize {
-    (&*t).labels[k].len()
+    labels_of(&*t, k).len()
+}
+
+/// Variable `k`'s value labels, in code order.
+fn labels_of(t: &Table, k: usize) -> &[ValueLabel] {
+    t.set_of[k].map_or(&[], |i| &t.sets[i])
+}
+
+/// Which of the table's value-label sets variable `k` uses, from 1, or 0
+/// for none: variables with the same number share one R vector.
+///
+/// # Safety
+/// `t` came from `datparser_read`; `k` is a variable it read.
+#[no_mangle]
+pub unsafe extern "C" fn datparser_label_set(t: *const Table, k: usize) -> usize {
+    (&*t).set_of[k].map_or(0, |i| i + 1)
+}
+
+/// The number of value-label sets the variables read use.
+///
+/// # Safety
+/// `t` came from `datparser_read`.
+#[no_mangle]
+pub unsafe extern "C" fn datparser_nsets(t: *const Table) -> usize {
+    (&*t).sets.len()
 }
 
 /// Value label `i` of variable `k`: its code as an R double (`.a` to `.z`
@@ -361,7 +414,7 @@ pub unsafe extern "C" fn datparser_value_label(
     ptr: *mut *const u8,
     len: *mut usize,
 ) {
-    let l = &(&*t).labels[k][i];
+    let l = &labels_of(&*t, k)[i];
     *code = r_double(l.value, l.missing);
     text_out(&l.text, ptr, len);
 }

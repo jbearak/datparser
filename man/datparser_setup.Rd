@@ -16,7 +16,7 @@ says otherwise) and what makes it stop with an error.
 \describe{
 \item{\code{DATA}}{Starts the data step. \code{INPUT}, \code{IF} and assignments count only inside one. The step lasts until the next \code{PROC} or \code{DATA}; \code{RUN} does not end it.}
 \item{\verb{INPUT name [$] start[-end] ...}}{Defines each variable and its columns, counted in bytes from 1. \code{$} makes a string. Columns may overlap: one variable's columns may lie inside another's, as a recode over its parts does, but two ranges that run into each other, such as 1-4 and 4-7, get a warning. A trailing \code{@} is allowed. A name read twice keeps its first position and the last columns given, with a warning.}
-\item{\verb{INFILE ... LRECL=n RECFM=F}}{\code{RECFM=F} or \code{RECFM=FB} with \code{LRECL=n}: the file is records of \code{n} bytes with no line breaks. With any other \code{RECFM}, or none, records are lines (LF or CRLF) and \code{LRECL=n} cuts each line at \code{n} bytes. The file name and other options are ignored; the data come from \code{file}.}
+\item{\verb{INFILE ... LRECL=n RECFM=F}}{\code{RECFM=F} or \code{RECFM=FB} with \code{LRECL=n}: the file is records of \code{n} bytes with no line breaks. With any other \code{RECFM}, or none, records are lines (LF or CRLF, or CR in a file with no LF) and \code{LRECL=n} cuts each line at \code{n} bytes. The file name and other options are ignored; the data come from \code{file}.}
 \item{\verb{IF cond THEN DELETE;}}{Drops the records \code{cond} holds for, before \code{skip} and \code{n_max} count. May be followed by \verb{ELSE INPUT ...;}, which defines more variables, as in \verb{INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;}.}
 \item{\verb{IF cond THEN X = value;}}{Sets \code{X} to a number, a quoted string, \code{.} or \code{.A} to \code{.Z} where \code{cond} holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which \code{recodes} controls (\link{datparser_missing}); every other one runs under every \code{recodes} mode, if the order rules below allow it.}
 \item{\code{X = INPUT(S, w.);}}{Makes a numeric variable \code{X} from the first \code{w} bytes of the string variable \code{S}.}
@@ -58,7 +58,8 @@ adds no labels, without a warning.
 \item \code{IF} statements of other forms, such as \verb{NOT IN}, a list with a
 range (\code{IN (1:5)}) or with a signed number not set off by a comma
 (\code{IN (1 -2)}), or an action other than \code{DELETE} or setting one
-variable to a constant.
+variable to a constant, or a condition with parentheses nested more
+than 64 deep.
 \item \verb{IF cond THEN DO;} and \code{END;}. \strong{The statements between them are not
 skipped}: the reader reads each on its own, so an \code{IF} inside the
 block runs on every record, without the block's condition. For
@@ -92,6 +93,7 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 whose text is not a quoted string;
 \item has \code{RECFM=F} or \code{FB} without a positive whole \code{LRECL}, or a data
 file whose size is not a whole number of such records;
+\item has an \code{INPUT} column or an \code{LRECL} past 4,294,967,295;
 \item sets a number to text, or a string to a number;
 \item uses \code{INPUT()} on a numeric variable, or to make a variable \code{INPUT}
 already defines;
@@ -107,6 +109,26 @@ variable.
 Most of these errors name the setup line, and the file when there are
 several. A setup with no \code{INPUT}, a \code{DELETE} order error and a data
 file of partial \code{RECFM=F} records do not.
+
+The reader also stops, before it reads any values, when a read would
+take far more work or memory than the files' sizes call for, as a
+crafted setup can make it:
+\itemize{
+\item when the columns selected, times the records kept, would take more
+than eight steps for each byte of the data file (and at least
+2^28). Each column of each record is a step, and each comparison
+its \code{IF} statements make (a recode counts one), and so is each
+comparison of record selection on each record. Every variable has a
+value in every record, blank past the record's end, so a few
+megabytes of empty lines read through thousands of variables would
+otherwise fill memory. A setup whose variables each read their own
+columns costs about one step for each byte;
+\item when the columns selected would carry more value labels than four
+bytes for each byte of the setup (and at least 64 MiB), counting
+each label's text and 16 bytes, once for each column that has it.
+}
+
+Selecting fewer columns with \code{col_select} makes either read possible.
 }
 
 \section{Values and text}{
@@ -123,6 +145,10 @@ file, a column boundary inside a multi-byte character gives a string
 column a replacement character (\code{U+FFFD}). A numeric field that is
 not a number is read as missing, and an \code{IF} may then give it a value;
 the warning counts the field either way.
+
+A UTF-8 byte order mark at the start of the setup or the data is not
+part of either. A NUL byte in a string field ends the string in R,
+with a warning that counts such fields.
 
 The setup and the data are each read as UTF-8 when the whole file is
 valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments

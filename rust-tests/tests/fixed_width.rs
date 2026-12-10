@@ -1296,3 +1296,185 @@ fn review_cases_for_commented_recodes() {
     let (_, w) = x_with("/* IF X = 91 THEN X = ''; */", data);
     assert_eq!(w, ["skipped commented line 3: IF X = 91 THEN X = ''; (it sets the number X to text)"]);
 }
+
+// ---------------------------------------------------------------------
+// Crafted setups and data: each read is right, bounded or refused, never
+// wrong, slow or a crash.
+
+#[test]
+fn columns_past_the_last_a_record_may_have_are_refused() {
+    // Once these wrapped, so B read the last byte of the record before.
+    for setup in ["DATA; INPUT A 1-2 B 18446744073709551615;", "DATA; INPUT A 1-2 B 18446744073709551613-18446744073709551614;"] {
+        let e = err(setup, "1199\n2299\n");
+        assert!(e.contains("is past 4294967295"), "{e}");
+    }
+    let e = err("DATA; INFILE x LRECL=18446744073709551615; INPUT A 1-2;", "11\n22\n");
+    assert!(e.contains("LRECL=18446744073709551615 is more than 4294967295"), "{e}");
+    // The last column allowed reads blank in every record, as a column
+    // past a record's end does.
+    let g = read("DATA; INFILE x LRECL=4294967295; INPUT A 1-2 B 4294967295;", "1199\n2299\n", Recodes::Setup);
+    assert_eq!(g.nums("A"), [Ok(11.0), Ok(22.0)]);
+    assert_eq!(g.nums("B"), [Err(M), Err(M)]);
+}
+
+#[test]
+fn byte_order_marks_and_carriage_returns() {
+    let bom = b"\xef\xbb\xbf";
+    // A setup that starts with a byte order mark reads as without one.
+    let setup = [&bom[..], b"DATA; INPUT A 1-2 B 3-4;"].concat();
+    let g = got(FixedWidthSetup::parse(&[&setup], true).unwrap(), b"1199\n2299\n", Recodes::Setup).unwrap();
+    assert_eq!(g.nums("A"), [Ok(11.0), Ok(22.0)]);
+    // A data file's is not part of its first record, also with RECFM=F.
+    let data = [&bom[..], b"1199\n2299\n"].concat();
+    let g = try_read("DATA; INPUT A 1-2 B 3-4;", &data, Recodes::Setup).unwrap();
+    assert_eq!((g.nums("A"), g.nums("B")), (vec![Ok(11.0), Ok(22.0)], vec![Ok(99.0), Ok(99.0)]));
+    let data = [&bom[..], b"11992299"].concat();
+    let g = try_read("DATA; INFILE x RECFM=F LRECL=4; INPUT A 1-2 B 3-4;", &data, Recodes::Setup).unwrap();
+    assert_eq!(g.nums("A"), [Ok(11.0), Ok(22.0)]);
+    // Lines that end in CR alone, in a file with no LF, are records.
+    let g = read("DATA; INPUT A 1-2 B 3-4;", "1199\r2299\r3399", Recodes::Setup);
+    assert_eq!(g.nums("A"), [Ok(11.0), Ok(22.0), Ok(33.0)]);
+    // With an LF anywhere, a CR inside a line is data.
+    let g = read("DATA; INPUT A 1-2 S $ 3-5;", "11a\rb\n22cde\n", Recodes::Setup);
+    assert_eq!(g.strs("S"), ["a\rb", "cde"]);
+}
+
+#[test]
+fn nul_bytes_in_strings_warn() {
+    let g = try_read("DATA; INPUT S $ 1-3;", b"ab\0\nabc\n\0bc\n", Recodes::Setup).unwrap();
+    assert_eq!(g.kinds(), [WarningKind::NulInString]);
+    assert_eq!(g.warnings[0].1, "S: 2 values hold a NUL byte, where R's strings end (the first in record 1 of the data file)");
+}
+
+/// Run `f` on a thread with a stack of 256 KiB, a fraction of what R's
+/// main thread or a scan worker has.
+fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new().stack_size(256 << 10).spawn(f).unwrap().join().unwrap()
+}
+
+#[test]
+fn long_or_and_in_lists_do_not_nest() {
+    // These once overflowed the stack, which aborts R.
+    let codes: Vec<String> = (1..=100_000).map(|i| i.to_string()).collect();
+    let in_list = format!("DATA; INPUT X 1-6; IF X IN ({}) THEN X = .;", codes.join(","));
+    let g = on_small_stack(move || read(&in_list, "99999\n100001\n", Recodes::Setup));
+    assert_eq!(g.nums("X"), [Err(M), Ok(100001.0)]);
+    let ors: Vec<String> = (1..=100_000).map(|i| format!("Y = {i}")).collect();
+    let or_chain = format!("DATA; INPUT X 1 Y 2-7; IF {} THEN X = 5;", ors.join(" OR "));
+    let g = on_small_stack(move || read(&or_chain, "1 99999\n1100001\n", Recodes::Setup));
+    assert_eq!(g.nums("X"), [Ok(5.0), Ok(1.0)]);
+    let ands: Vec<String> = (1..=100_000).map(|_| "Y > 0".to_string()).collect();
+    let and_chain = format!("DATA; INPUT X 1 Y 2-7; IF {} THEN X = 5;", ands.join(" AND "));
+    let g = on_small_stack(move || read(&and_chain, "1 99999\n", Recodes::Setup));
+    assert_eq!(g.nums("X"), [Ok(5.0)]);
+}
+
+#[test]
+fn deep_parentheses_are_skipped() {
+    let nested = |n: usize| format!("DATA; INPUT X 1; IF {}X = 1{} THEN X = .;", "(".repeat(n), ")".repeat(n));
+    assert_eq!(read(&nested(64), "1\n", Recodes::Setup).nums("X"), [Err(M)]);
+    for n in [65, 100_000] {
+        let setup = nested(n);
+        let g = on_small_stack(move || read(&setup, "1\n", Recodes::Setup));
+        assert_eq!(g.nums("X"), [Ok(1.0)]);
+        assert_eq!(g.kinds(), [WarningKind::SkippedStatement]);
+    }
+}
+
+#[test]
+fn long_recode_lists_match_as_short_ones() {
+    // A list of more than eight codes is searched sorted: -0 still
+    // matches 0, and the first of a code given twice wins.
+    let codes: Vec<String> = (1..=20).map(|i| i.to_string()).collect();
+    let setup = format!("DATA; INPUT X 1-2; IF X IN (-0, {}) THEN X = .A;", codes.join(" "));
+    let g = read(&setup, "0\n20\n21\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(2), Err(2), Ok(21.0)]);
+    let g = read(&setup, "0\n20\n21\n", Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(2), Err(2), Ok(21.0)]);
+    let setup = format!("DATA; INPUT X 1-2; IF X IN ({}) THEN X = .;", codes.join(" "));
+    let g = read(&setup, "1\n7\n21\n", Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(2), Err(8), Ok(21.0)]);
+    // A value label for -0 replaces the one for 0.
+    let g = read("PROC FORMAT; VALUE f 0='zero' 1='one' -0='minus zero'; DATA; INPUT X 1; FORMAT X f.;", "0\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("-0".into(), "minus zero".into()), ("1".into(), "one".into())]);
+}
+
+#[test]
+fn overlap_warnings_stop_at_a_hundred() {
+    // 300 ranges each running into the next 299: 44,850 pairs.
+    let specs: Vec<String> = (1..=300).map(|i| format!("V{i} {i}-{}", i + 300)).collect();
+    let g = read(&format!("DATA; INPUT {};", specs.join(" ")), "1\n", Recodes::Setup);
+    let overlaps: Vec<&str> =
+        g.warnings.iter().filter(|w| w.0 == WarningKind::OverlappingColumns).map(|w| w.1.as_str()).collect();
+    assert_eq!(overlaps.len(), 101);
+    assert_eq!(overlaps[0], "INPUT reads V1 from columns 1-301 and V2 from columns 2-302; they share columns 2-301");
+    assert_eq!(overlaps[99], "INPUT reads V1 from columns 1-301 and V101 from columns 101-401; they share columns 101-301");
+    assert_eq!(overlaps[100], "INPUT reads more pairs of variables from overlapping columns; only the first 100 are listed");
+}
+
+#[test]
+fn reads_that_would_take_too_long_are_refused() {
+    // 3,000 variables over 100,000 empty lines: every one is blank, but
+    // there are 3e8 of them.
+    let specs: Vec<String> = (1..=3000).map(|i| format!("V{i} 1")).collect();
+    let setup = format!("DATA; INPUT {};", specs.join(" "));
+    let e = err(&setup, &"\n".repeat(100_000));
+    assert!(e.contains("would take more than 268435456 steps"), "{e}");
+    assert!(e.contains("read fewer columns"), "{e}");
+    // Reading fewer of them is allowed.
+    let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], true).unwrap();
+    let data = "\n".repeat(100_000);
+    let (fw, _) = FixedWidth::read(parsed, data.as_bytes().into(), Recodes::Setup, Some(&[0, 1, 2])).unwrap();
+    assert_eq!(fw.nrows(), 100_000);
+    // A condition's comparisons count, in record selection too.
+    let ors: Vec<String> = (1..=3000).map(|i| format!("Y = {i}")).collect();
+    let e = err(&format!("DATA; INPUT X 1 Y 2; IF {} THEN DELETE;", ors.join(" OR ")), &"1\n".repeat(100_000));
+    assert!(e.contains("selecting the records would take more than"), "{e}");
+}
+
+#[test]
+fn shared_value_labels_are_bounded_and_made_once() {
+    // A long VALUE list given to many variables.
+    let labels: Vec<String> = (1..=1000).map(|i| format!("{i}='{}'", "x".repeat(100))).collect();
+    let names: Vec<String> = (1..=1000).map(|i| format!("V{i}")).collect();
+    let setup = format!(
+        "PROC FORMAT; VALUE f {}; DATA; INPUT {}; FORMAT {} f.;",
+        labels.join(" "),
+        names.iter().map(|n| format!("{n} 1")).collect::<Vec<_>>().join(" "),
+        names.join(" ")
+    );
+    let e = err(&setup, "1\n");
+    assert!(e.contains("would carry more than 67108864 bytes of value labels"), "{e}");
+    // Fewer columns are allowed, and share one set.
+    let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], true).unwrap();
+    let (fw, _) = FixedWidth::read(parsed, b"1\n"[..].into(), Recodes::Setup, Some(&[0, 5, 9])).unwrap();
+    let (a, b) = (fw.value_labels(0).unwrap(), fw.value_labels(9).unwrap());
+    assert!(std::ptr::eq(a, b));
+    assert_eq!(a.labels.len(), 1000);
+    assert!(fw.value_labels(1).is_none(), "a column not read has no set");
+}
+
+#[test]
+fn many_names_labels_and_values_read_in_linear_time() {
+    // Each of these took time quadratic in the setup's size: 50,000
+    // names read twice; a LABEL line of 50,000 labels without `=`;
+    // 50,000 ranges inside one another; a VALUE list of 200,000 labels;
+    // 20,000 commented recodes. In a debug build they would take minutes.
+    let n = 50_000;
+    let names: Vec<String> = (1..=n).map(|i| format!("V{i}")).collect();
+    let input = format!("INPUT {};", names.iter().map(|v| format!("{v} 1-2")).collect::<Vec<_>>().join(" "));
+    let labels = format!("LABEL {};", names.iter().map(|v| format!("{v} 'x'")).collect::<Vec<_>>().join(" "));
+    let g = read(&format!("DATA; {input} {input} {labels}"), "12\n", Recodes::Setup);
+    assert_eq!(g.names.len(), n);
+    assert_eq!(g.label("V77"), "x");
+    assert_eq!(g.kinds().iter().filter(|&&k| k == WarningKind::DuplicateName).count(), n);
+    let values: Vec<String> = (1..=200_000).map(|i| format!("{}='v{i}'", i % 1000)).collect();
+    let g = read(&format!("PROC FORMAT; VALUE f {}; DATA; INPUT X 1-3; FORMAT X f.;", values.join(" ")), "7\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X").len(), 1000);
+    assert!(g.value_labels("X").contains(&("7".into(), "v199007".into())));
+    let n = 20_000;
+    let specs: Vec<String> = (1..=n).map(|i| format!("Z{i} 1")).collect();
+    let rules: Vec<String> = (1..=n).map(|i| format!("/* IF Z{i} = 9 THEN Z{i} = .; */")).collect();
+    let g = read_commented(&format!("DATA; INPUT {};\n{}", specs.join(" "), rules.join("\n")), "9\n", Recodes::Setup);
+    assert_eq!(g.nums(&format!("Z{n}")), [Err(M)]);
+}
