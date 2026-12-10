@@ -1720,3 +1720,81 @@ fn options_that_change_the_records_read_are_warned_about() {
     let g = read("DATA; INPUT T 1 @; IF T = 2 THEN DELETE; ELSE INPUT A 1;", "1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }
+
+#[test]
+fn a_second_data_step_is_warned_about() {
+    // Its INPUT and IF joined the first step's without a word, so the
+    // first step's DELETE dropped the second's rows.
+    let setup = "DATA first; INFILE src; INPUT X 1; IF X = 1 THEN DELETE; DATA second; INFILE src; INPUT Y 2;";
+    let g = read(setup, "12\n34\n", Recodes::Setup);
+    assert_eq!(g.nums("Y"), [Ok(4.0)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("a DATA step after an INPUT is read as part of the steps before it")), "{:?}", g.warnings);
+    // A DATA step before any INPUT is no warning.
+    assert!(read("DATA a; RUN; DATA b; INPUT X 1;", "1\n", Recodes::Setup).warnings.is_empty());
+}
+
+#[test]
+fn a_commented_format_block_leaves_the_data_step_open() {
+    // Read as code, the commented PROC FORMAT ended the DATA step, so the
+    // IF after it was skipped and X kept its 1.
+    let setup = "DATA; INPUT X 1; /* PROC FORMAT; VALUE f 1='one'; RUN; */ IF X = 1 THEN X = 2; FORMAT X f.;";
+    let g = read(setup, "1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(2.0)]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    // ELSE INPUT still follows its IF ... THEN DELETE across one.
+    let setup = "PROC FORMAT; VALUE f 1='one'; RUN; DATA; INPUT T 1 @; IF T = 2 THEN DELETE; /* FORMAT T f.; */ ELSE INPUT A 2;";
+    let g = read(setup, "13\n24\n", Recodes::Setup);
+    assert_eq!(g.nums("A"), [Ok(3.0)]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_variable_may_be_named_then() {
+    let g = read("DATA; INPUT THEN 1 X 2; IF THEN = 1 THEN X = 8;", "12\n31\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(8.0), Ok(1.0)]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    let g = read("DATA; INPUT THEN 1 X 2; IF X = 1 THEN THEN = 7;", "12\n31\n", Recodes::Setup);
+    assert_eq!(g.nums("THEN"), [Ok(1.0), Ok(7.0)]);
+    // A commented recode of it is read too.
+    let g = read_commented("DATA; INPUT THEN 1; /* IF THEN = 9 THEN THEN = .; */", "9\n1\n", Recodes::Setup);
+    assert_eq!(g.nums("THEN"), [Err(missing::SYSTEM), Ok(1.0)]);
+    // A condition that does not end at THEN is still skipped.
+    let g = read("DATA; INPUT X 1; IF X = 1 X THEN X = 2;", "1\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::SkippedStatement]);
+}
+
+#[test]
+fn a_code_assigned_elsewhere_does_not_bring_back_a_recoded_one() {
+    // X = 3 cannot give 9 back, so the second recode of 9 never runs and
+    // .b gets no label.
+    let setup = "PROC FORMAT; VALUE f 9='unknown'; DATA; INPUT X 1; IF X = 9 THEN X = .A; IF X = 2 THEN X = 3; IF X = 9 THEN X = .B; FORMAT X f.;";
+    let g = read(setup, "9\n2\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(2), Ok(3.0)]);
+    assert_eq!(g.value_labels("X"), [(".a".into(), "unknown".into())]);
+}
+
+#[test]
+fn tagged_letters_skip_those_the_format_labels() {
+    // 9 took .a, and with it the text of .A's label.
+    let setup = "PROC FORMAT; VALUE f 9='refused' .A='not asked'; DATA; INPUT X 1; IF X = 9 THEN X = .; FORMAT X f.;";
+    let g = read(setup, "9\n1\n", Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(3), Ok(1.0)]);
+    assert_eq!(g.value_labels("X"), [(".a".into(), "not asked".into()), (".b".into(), "refused".into())]);
+}
+
+#[test]
+fn a_character_format_with_a_width_is_read() {
+    let g = read("PROC FORMAT; VALUE f 1='one'; DATA; INPUT S $ 1 X 2; FORMAT S $1. X f.;", "a1\n", Recodes::Setup);
+    assert_eq!(g.strs("S"), ["a"]);
+    assert_eq!(g.value_labels("X"), [("1".into(), "one".into())]);
+}
+
+#[test]
+fn a_setup_with_cr_line_ends_reads_as_with_lf() {
+    // A label with stray quotes ran past its line into the next.
+    let cr = "PROC FORMAT;\rVALUE f\r1=\"a \"b\" c\"\r2='two';\rRUN;\rDATA; INPUT X 1;\rFORMAT X f.;\r";
+    let g = read(cr, "2\n", Recodes::Setup);
+    let lf = read(&cr.replace('\r', "\n"), "2\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("1".into(), "a \"b\" c".into()), ("2".into(), "two".into())]);
+    assert_eq!(g.warnings, lf.warnings);
+}

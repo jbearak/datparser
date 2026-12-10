@@ -280,7 +280,7 @@ impl FixedWidthSetup {
             return Err(Error::invalid("no setup file was given"));
         }
         let mut warnings = Vec::new();
-        let texts: Vec<Cow<str>> = setups.iter().map(|s| text(s)).collect();
+        let texts: Vec<Cow<str>> = setups.iter().map(|s| lines_by_cr(text(s))).collect();
         let layout = parse_setup(&texts, commented_formats, commented_recodes, &mut warnings)?;
         let bytes = setups.iter().map(|s| s.len()).sum();
         Ok(FixedWidthSetup { layout, warnings, bytes })
@@ -555,6 +555,17 @@ fn text(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
+/// A text whose lines end in CR alone, as old Mac files' do, with each
+/// CR made LF, so that its lines are counted and a label's stray quotes
+/// stop at its line's end; any other text as it is. The length is kept.
+fn lines_by_cr(s: Cow<'_, str>) -> Cow<'_, str> {
+    if s.contains('\r') && !s.contains('\n') {
+        Cow::Owned(s.replace('\r', "\n"))
+    } else {
+        s
+    }
+}
+
 // ---------------------------------------------------------------------
 // Tokens and statements
 
@@ -621,6 +632,8 @@ struct Statement {
     toks: Vec<Tok>,
     /// Each token's place, in step with `toks`.
     spans: Vec<Span>,
+    /// Read from a block comment that `commented_formats` reads as code.
+    commented: bool,
 }
 
 impl Statement {
@@ -730,7 +743,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 let (mut t, mut sp) = (std::mem::take(&mut toks), std::mem::take(&mut spans));
                 t.shrink_to_fit();
                 sp.shrink_to_fit();
-                out.push(Item::Statement(Statement { loc, toks: t, spans: sp }));
+                out.push(Item::Statement(Statement { loc, toks: t, spans: sp, commented: close.is_some() }));
             }
             i += 1;
         } else {
@@ -754,7 +767,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         }
     }
     if !toks.is_empty() {
-        out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans }));
+        out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, commented: false }));
     }
     Ok(out)
 }
@@ -828,7 +841,7 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
         } else if !toks.is_empty() {
             toks.shrink_to_fit();
             spans.shrink_to_fit();
-            pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans }));
+            pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans, commented: false }));
         }
         line_at += b[a..stop].iter().filter(|&&c| c == b'\n').count();
         a = stop + 1;
@@ -1173,7 +1186,17 @@ fn parse_setup(
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
+    // The step's state before a block comment read as code: what follows
+    // the comment is in the step it interrupted, as SAS, which never
+    // reads it, would have it.
+    let mut before_comment: Option<[bool; 6]> = None;
     for item in &items {
+        let commented = matches!(item, Item::Statement(st) if st.commented);
+        if commented {
+            before_comment.get_or_insert([in_format, in_data, in_other_proc, step_input, after_delete, held]);
+        } else if let Some(state) = before_comment.take() {
+            [in_format, in_data, in_other_proc, step_input, after_delete, held] = state;
+        }
         let st = match item {
             Item::Statement(st) => st,
             // A comment changes no state, so `ELSE INPUT` still follows
@@ -1215,6 +1238,15 @@ fn parse_setup(
                 continue;
             }
             "DATA" => {
+                // A second step's columns and IF statements join the
+                // first's, where SAS would make a second data set.
+                if saw_input {
+                    warn(
+                        warnings,
+                        WarningKind::SkippedStatement,
+                        format!("{}: a DATA step after an INPUT is read as part of the steps before it, as one data set", st.loc),
+                    );
+                }
                 // Data set options, such as `DATA x(KEEP=A);`, would
                 // change the columns; they are not read.
                 if st.toks.iter().any(|t| t.is_sym("(")) {
@@ -1464,7 +1496,7 @@ fn missing_rule(st: &Statement) -> bool {
     if !t[0].is_word("IF") {
         return false;
     }
-    let Some(then) = t.iter().position(|x| x.is_word("THEN")) else { return false };
+    let Some(then) = rule_then(t) else { return false };
     let missing = match &t[then + 1..] {
         [Tok::Word(_), eq, Tok::Missing(_)] => eq.is_sym("="),
         [Tok::Word(_), eq, Tok::Str(s)] => eq.is_sym("=") && s.trim_ascii().is_empty(),
@@ -1484,6 +1516,12 @@ fn missing_rule(st: &Statement) -> bool {
         }
 }
 
+/// Where a missing rule's THEN is: fourth from the end, before
+/// `name = value`, as a variable may be named THEN.
+fn rule_then(t: &[Tok]) -> Option<usize> {
+    t.len().checked_sub(4).filter(|&i| t[i].is_word("THEN"))
+}
+
 /// A missing rule as the live reader runs it: a recode when it has the
 /// recode form (an `OR` of `v = number` on the numeric `v` it sets), and
 /// otherwise an `IF cond THEN v = missing` that runs under every
@@ -1491,7 +1529,7 @@ fn missing_rule(st: &Statement) -> bool {
 /// [`parse_if`], it never fails.
 fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign, String> {
     let t = &st.toks;
-    let then = t.iter().position(|x| x.is_word("THEN")).unwrap();
+    let then = rule_then(t).unwrap();
     let (Tok::Word(name), value) = (&t[then + 1], &t[then + 3]) else { unreachable!() };
     let Some(target) = layout.find(name) else {
         return Err(format!("it sets {name}, which INPUT does not define"));
@@ -1895,6 +1933,13 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
                 }
                 i += 3;
             }
+            // A character format such as `$1.` or `$20.`.
+            (Tok::Sym(s), Some(Tok::Num(_))) if s == "$" => {
+                for n in names.drain(..) {
+                    each(n, Pair::Other);
+                }
+                i += 2 + t.get(i + 2).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
+            }
             (Tok::Num(_), _) => {
                 // A SAS format such as 8.2 or 5.
                 for n in names.drain(..) {
@@ -1928,12 +1973,14 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
         warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
         Ok(IfKind::Skipped)
     };
-    let Some(then) = t.iter().position(|x| x.is_word("THEN")) else {
-        return skip(warnings);
-    };
-    let mut p = CondParser::new(&t[1..then], layout);
-    let cond = match p.or() {
-        Ok(c) if p.i == p.t.len() => c,
+    // The condition is read first, and THEN is the word after it: a
+    // variable may be named THEN.
+    let mut p = CondParser::new(&t[1..], layout);
+    let parsed = p.or();
+    let then = 1 + p.i;
+    let cond = match parsed {
+        Ok(c) if t.get(then).is_some_and(|x| x.is_word("THEN")) => c,
+        _ if !t.iter().any(|x| x.is_word("THEN")) => return skip(warnings),
         _ => {
             if let Some(name) = p.unknown {
                 warn(warnings, WarningKind::UnknownName, format!("{}: IF names {name}, which INPUT does not define", st.loc));
@@ -2469,7 +2516,16 @@ impl Program {
         // Letters `Tagged` gives each variable, by code.
         let mut letters: Vec<Vec<(f64, u8)>> = vec![Vec::new(); n];
         if recodes == Recodes::Tagged {
-            let mut written: Vec<HashSet<u8>> = vec![HashSet::new(); n];
+            // Letters the variable's format labels are reserved too: a
+            // code given one would take that label's text as well.
+            let mut written: Vec<HashSet<u8>> = layout
+                .vars
+                .iter()
+                .map(|v| {
+                    let labels = v.format.as_ref().and_then(|f| layout.formats.get(f));
+                    labels.map_or_else(HashSet::new, |(_, l)| l.iter().map(|l| l.missing).filter(|&m| m > SYSTEM).collect())
+                })
+                .collect();
             let mut order: Vec<Vec<f64>> = vec![Vec::new(); n];
             // What an assignment adds to `written` and `order`.
             let add = |a: &Assign, written: &mut HashSet<u8>, order: &mut Vec<f64>| {
@@ -2758,13 +2814,16 @@ impl Program {
             let format = var.format.as_ref().and_then(|f| layout.formats.get(f).map(|o| (f, o)));
             // The codes recoded, each once: a record that one recode sends
             // to a letter (or `.`) is not changed by a later one, unless a
-            // statement in between assigns the variable.
+            // statement in between sets the variable to that code again.
             let mut recoded: Vec<(f64, u8)> = Vec::new();
             let mut done: HashSet<u64> = HashSet::new();
             for step in &self.steps[k] {
                 match step {
                     Step::Recode(r) => recoded.extend(r.codes.iter().filter(|&&(x, _)| done.insert(code_key(x)))),
-                    Step::Set { .. } => done.clear(),
+                    Step::Set { value: Const::Num(v), .. } => {
+                        done.remove(&code_key(*v));
+                    }
+                    Step::Set { .. } => {}
                 }
             }
             let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>()));

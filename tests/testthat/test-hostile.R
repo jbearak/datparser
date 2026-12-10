@@ -197,3 +197,20 @@ test_that("factors keep apart values that print alike with 15 digits", {
   x <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]], factors = TRUE))$X
   expect_identical(as.integer(x), 2:4)
 })
+
+test_that("a column selected twice is read once, by its name", {
+  # It came back twice, both named X, which dplyr refuses.
+  f <- hostile_files("DATA; INPUT X 1 Y 2;", "12")
+  df <- read_fixed_width(f[["data"]], f[["setup"]], col_select = c(First = X, Second = X))
+  expect_identical(names(df), "X")
+})
+
+test_that("a missing file's name is printed with its control characters escaped", {
+  f <- hostile_files("DATA; INPUT X 1;", "1")
+  for (args in list(list("no\nsuch\033[31m", f[["setup"]]), list(f[["data"]], "no\nsuch\033[31m"))) {
+    e <- tryCatch(do.call(read_fixed_width, args), error = identity)
+    expect_s3_class(e, "error")
+    expect_false(grepl("[[:cntrl:]]", conditionMessage(e)))
+    expect_match(conditionMessage(e), "no such file: \"no\\nsuch\\033[31m\"", fixed = TRUE)
+  }
+})
