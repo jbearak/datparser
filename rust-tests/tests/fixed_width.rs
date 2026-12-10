@@ -1432,6 +1432,17 @@ fn reads_that_would_take_too_long_are_refused() {
     let line = format!("{}\n", "x".repeat(1000));
     let e = err(&format!("DATA; INPUT {};", specs.join(" ")), &line.repeat(1000));
     assert!(e.contains("would take more than 268435456 steps"), "{e}");
+    // Numbers cost the bytes they scan: 1,000 numeric variables over the
+    // same 100,000 columns of 30 records would scan 3e9 bytes.
+    let specs: Vec<String> = (1..=1000).map(|i| format!("N{i} 1-100000")).collect();
+    let line = format!("{}\n", "1".repeat(100_000));
+    let e = err(&format!("DATA; INPUT {};", specs.join(" ")), &line.repeat(30));
+    assert!(e.contains("would take more than 268435456 steps"), "{e}");
+    // A string costs the text records hold, not the longest's times
+    // their number: one long record and many short ones read.
+    let data = format!("{}\n{}", "x".repeat(1 << 20), "y\n".repeat(300));
+    let g = read("DATA; INPUT S $ 1-1048576;", &data, Recodes::Setup);
+    assert_eq!(g.strs("S").len(), 301);
     // A condition's comparisons count, in record selection too.
     let ors: Vec<String> = (1..=3000).map(|i| format!("Y = {i}")).collect();
     let e = err(&format!("DATA; INPUT X 1 Y 2; IF {} THEN DELETE;", ors.join(" OR ")), &"1\n".repeat(100_000));

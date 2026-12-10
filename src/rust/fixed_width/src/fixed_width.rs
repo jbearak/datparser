@@ -311,15 +311,15 @@ impl<'d> FixedWidth<'d> {
                 data.len()
             ))
         };
-        let select_cost = program.layout.deletes.iter().map(Cond::size).sum::<usize>();
-        if records.len().saturating_mul(select_cost) > allowance {
+        let all = Lengths::new(&records);
+        let select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all)));
+        if select_cost > allowance {
             return Err(too_much("selecting the records"));
         }
         let kept: Vec<Rec> = records.into_iter().filter(|r| program.keep(&data, r)).collect();
-        let longest = kept.iter().map(|r| r.end - r.start).max().unwrap_or(0);
-        let costs = program.costs(longest);
-        let row_cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(costs[k]));
-        if kept.len().saturating_mul(row_cost) > allowance {
+        let costs = program.costs(&Lengths::new(&kept));
+        let cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(costs[k]));
+        if cost > allowance {
             return Err(too_much(&format!("reading {} records of the columns asked for", kept.len())));
         }
         if kept.is_empty() {
@@ -871,14 +871,6 @@ impl Cond {
             }
             Cond::Or(cs) => cs.iter().all(|c| c.recode_codes(target, out)),
             _ => false,
-        }
-    }
-
-    /// The comparisons it makes, at most: what testing it costs.
-    fn size(&self) -> usize {
-        match self {
-            Cond::Cmp { .. } => 1,
-            Cond::And(cs) | Cond::Or(cs) => cs.iter().map(Cond::size).sum(),
         }
     }
 
@@ -1958,6 +1950,43 @@ fn check_order(layout: &Layout, keep: &[bool]) -> Result<()> {
 // ---------------------------------------------------------------------
 // Records
 
+/// The lengths of a list of records, sorted, to count the bytes a field
+/// holds over all of them without reading each.
+struct Lengths {
+    sorted: Vec<usize>,
+    /// `sum[i]`: the sum of the first `i` lengths.
+    sum: Vec<usize>,
+}
+
+impl Lengths {
+    fn new(recs: &[Rec]) -> Self {
+        let mut sorted: Vec<usize> = recs.iter().map(|r| r.end - r.start).collect();
+        sorted.sort_unstable();
+        let sum = std::iter::once(0)
+            .chain(sorted.iter().scan(0usize, |t, &l| {
+                *t = t.saturating_add(l);
+                Some(*t)
+            }))
+            .collect();
+        Lengths { sorted, sum }
+    }
+
+    fn rows(&self) -> usize {
+        self.sorted.len()
+    }
+
+    /// The sum over the records of the smaller of their length and `x`.
+    fn upto(&self, x: usize) -> usize {
+        let i = self.sorted.partition_point(|&l| l < x);
+        self.sum[i].saturating_add((self.sorted.len() - i).saturating_mul(x))
+    }
+
+    /// The bytes columns `a` to `b` hold over the records.
+    fn bytes(&self, a: usize, b: usize) -> usize {
+        self.upto(b) - self.upto(a - 1)
+    }
+}
+
 /// A record: a byte range of the data file.
 struct Rec {
     start: usize,
@@ -2180,28 +2209,44 @@ impl Program {
         Ok(Program { layout, steps })
     }
 
-    /// Per variable, what reading it from one record costs, in records
-    /// at most `longest` bytes long: about the bytes its value takes (8
-    /// for a number, R's double; for a string, 32 and its text), and one
-    /// for each comparison its statements make (a recode counts one). A
-    /// variable made by `INPUT()` also costs what its string does.
-    fn costs(&self, longest: usize) -> Vec<usize> {
+    /// Per variable, what reading it from every record of `lens` costs:
+    /// about the bytes its values take (8 a number, R's double; for a
+    /// string, 32 and its text), and the bytes its field and those its
+    /// statements' comparisons read (a comparison counts one more, a
+    /// recode one). A variable made by `INPUT()` also costs what its
+    /// string does.
+    fn costs(&self, lens: &Lengths) -> Vec<usize> {
         let vars = &self.layout.vars;
+        let rows = lens.rows();
         let own: Vec<usize> = (0..vars.len())
             .map(|k| {
-                let width = vars[k].cols.map_or(0, |(a, b)| (b - a + 1).min(longest));
-                let cell = if vars[k].is_str { 32usize.saturating_add(width) } else { 8 };
-                self.steps[k].iter().fold(cell, |sum, step| {
+                let field = self.field_bytes(k, lens);
+                let cell = if vars[k].is_str { rows.saturating_mul(32).saturating_add(field) } else { rows.saturating_mul(8) };
+                self.steps[k].iter().fold(cell.saturating_add(field), |sum, step| {
                     sum.saturating_add(match step {
-                        Step::Set { cond, value } => {
-                            cond.size().saturating_add(if let Const::Str(s) = value { s.len() } else { 0 })
-                        }
-                        Step::Recode(_) => 1,
+                        Step::Set { cond, value } => self.cond_cost(cond, lens).saturating_add(match value {
+                            Const::Str(s) => rows.saturating_mul(s.len()),
+                            _ => 0,
+                        }),
+                        Step::Recode(_) => rows,
                     })
                 })
             })
             .collect();
         (0..vars.len()).map(|k| vars[k].from.map_or(own[k], |(src, _)| own[k].saturating_add(own[src]))).collect()
+    }
+
+    /// The bytes variable `k`'s field holds over the records of `lens`.
+    fn field_bytes(&self, k: usize, lens: &Lengths) -> usize {
+        self.layout.vars[k].cols.map_or(0, |(a, b)| lens.bytes(a, b))
+    }
+
+    /// What testing `cond` on every record of `lens` costs: per
+    /// comparison, one for each record and the bytes of its field.
+    fn cond_cost(&self, cond: &Cond, lens: &Lengths) -> usize {
+        let mut vars = Vec::new();
+        cond.vars(&mut vars);
+        vars.iter().fold(0usize, |sum, &v| sum.saturating_add(lens.rows()).saturating_add(self.field_bytes(v, lens)))
     }
 
     /// Whether a record is kept: no `IF ... THEN DELETE` holds for it.
