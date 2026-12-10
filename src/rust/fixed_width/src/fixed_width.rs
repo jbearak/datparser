@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::encoding::windows_1252;
+use crate::encoding::{to_windows_1252, windows_1252};
 use crate::error::{Error, Result};
 use crate::missing::{self, NOT_MISSING, SYSTEM};
 use crate::types::StorageType;
@@ -78,6 +78,8 @@ pub enum WarningKind {
     NoRecords,
     /// String fields holding a NUL byte, which R ends the string at.
     NulInString,
+    /// String fields of a UTF-8 data file whose columns cut a character.
+    CutCharacter,
 }
 
 /// Something the reader did that the caller should know about.
@@ -173,22 +175,26 @@ struct ColumnScan {
     /// String fields holding a NUL byte, and the record number of the
     /// first.
     nul: (usize, usize),
+    /// String fields of a UTF-8 file that its columns cut inside a
+    /// character, and the record number of the first.
+    cut: (usize, usize),
 }
 
 /// Read the variables `cols` of every kept record, record by record (a
 /// record's fields are near each other in memory).
-fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: &[usize]) -> Vec<ColumnScan> {
+fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: &[usize]) -> Result<Vec<ColumnScan>> {
     let vars = &program.layout.vars;
-    let mut out: Vec<ColumnScan> = cols
-        .iter()
-        .map(|&k| ColumnScan {
-            k,
-            stats: Stats::default(),
-            strings: vars[k].is_str.then(|| Vec::with_capacity(kept.len())),
-            bad: (0, 0),
-            nul: (0, 0),
-        })
-        .collect();
+    let mut out: Vec<ColumnScan> = Vec::with_capacity(cols.len());
+    for &k in cols {
+        let strings = if vars[k].is_str {
+            let mut v = Vec::new();
+            reserve(&mut v, kept.len())?;
+            Some(v)
+        } else {
+            None
+        };
+        out.push(ColumnScan { k, stats: Stats::default(), strings, bad: (0, 0), nul: (0, 0), cut: (0, 0) });
+    }
     for rec in kept {
         for c in &mut out {
             match &mut c.strings {
@@ -200,7 +206,18 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
                         }
                         c.nul.0 += 1;
                     }
-                    s.push(decode(bytes, utf8));
+                    if utf8 {
+                        let text = String::from_utf8_lossy(bytes);
+                        if matches!(text, Cow::Owned(_)) {
+                            if c.cut.0 == 0 {
+                                c.cut.1 = rec.number;
+                            }
+                            c.cut.0 += 1;
+                        }
+                        s.push(text.into_owned());
+                    } else {
+                        s.push(windows_1252(bytes));
+                    }
                 }
                 None => {
                     let (v, code, invalid) = program.number(data, rec, c.k);
@@ -215,7 +232,7 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// A parsed setup: what [`FixedWidth::read`] reads data through. Parse
@@ -319,6 +336,9 @@ impl<'d> FixedWidth<'d> {
         };
         let records = split_records(&data, &layout)?;
         let utf8 = std::str::from_utf8(&data).is_ok();
+        if !utf8 {
+            layout.encode_text(&mut warnings)?;
+        }
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
         // each wanted variable of each kept record.
@@ -365,24 +385,31 @@ impl<'d> FixedWidth<'d> {
         let mut strings: Vec<Option<Vec<String>>> = vec![None; n];
         let mut bad: Vec<(usize, usize)> = vec![(0, 0); n];
         let mut nul: Vec<(usize, usize)> = vec![(0, 0); n];
+        let mut cut: Vec<(usize, usize)> = vec![(0, 0); n];
         let cols: Vec<usize> = (0..n).filter(|&k| wanted[k]).collect();
         let small = kept.len().saturating_mul(cols.len()) < SCAN_PARALLEL && !crate::threads::small_for_tests();
         let workers = if small { 1 } else { crate::threads::resolve(0).min(cols.len()).max(1) };
         let scan = |cols: &[usize]| scan_columns(&program, &data, &kept, utf8, cols);
         let scans: Vec<ColumnScan> = if workers == 1 {
-            scan(&cols)
+            scan(&cols)?
         } else {
             let size = cols.len().div_ceil(workers);
-            std::thread::scope(|scope| {
+            let parts: Vec<Result<Vec<ColumnScan>>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = cols.chunks(size).map(|c| scope.spawn(move || scan(c))).collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-            })
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+            });
+            let mut scans = Vec::with_capacity(cols.len());
+            for part in parts {
+                scans.extend(part?);
+            }
+            scans
         };
         for c in scans {
             stats[c.k] = c.stats;
             strings[c.k] = c.strings;
             bad[c.k] = c.bad;
             nul[c.k] = c.nul;
+            cut[c.k] = c.cut;
         }
         for (k, &(count, first)) in bad.iter().enumerate() {
             if count > 0 {
@@ -399,6 +426,18 @@ impl<'d> FixedWidth<'d> {
                     &mut data_warnings,
                     WarningKind::NulInString,
                     format!("{}: {count} values hold a NUL byte, where R's strings end (the first in record {first} of the data file)", layout.vars[k].name),
+                );
+            }
+        }
+        for (k, &(count, first)) in cut.iter().enumerate() {
+            if count > 0 {
+                warn(
+                    &mut data_warnings,
+                    WarningKind::CutCharacter,
+                    format!(
+                        "{}: {count} values have a character cut by the field's columns, shown as U+FFFD (the first in record {first} of the data file)",
+                        layout.vars[k].name
+                    ),
                 );
             }
         }
@@ -513,15 +552,6 @@ fn text(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(s) => Cow::Borrowed(s),
         Err(_) => Cow::Owned(windows_1252(bytes)),
-    }
-}
-
-/// A string field's text, given whether its whole file is UTF-8.
-fn decode(bytes: &[u8], utf8: bool) -> String {
-    if utf8 {
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        windows_1252(bytes)
     }
 }
 
@@ -922,11 +952,31 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
 // ---------------------------------------------------------------------
 // The setup's layout
 
+impl Const {
+    /// Text as Windows-1252, as [`Layout::encode_text`] encodes it.
+    fn encode_text(&mut self) -> Result<()> {
+        if let Const::Str(s) = self {
+            // Text is UTF-8 until it is encoded, and is encoded once.
+            let text = String::from_utf8_lossy(s);
+            *s = to_windows_1252(&text).ok_or_else(|| {
+                let shown: String = text.chars().take(40).collect();
+                Error::invalid(format!(
+                    "the setup's text '{shown}' has a character that Windows-1252, the data file's encoding, has not: \
+                     no field could hold it"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Const {
     Num(f64),
     Missing(u8),
-    Str(String),
+    /// Text, as UTF-8 until [`Layout::encode_text`] makes it the data
+    /// file's encoding.
+    Str(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -966,6 +1016,14 @@ impl Cond {
             }
             Cond::Or(cs) => cs.iter().all(|c| c.recode_codes(target, out)),
             _ => false,
+        }
+    }
+
+    /// Each text compared, as [`Layout::encode_text`] encodes it.
+    fn encode_text(&mut self) -> Result<()> {
+        match self {
+            Cond::Cmp { value, .. } => value.encode_text(),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter_mut().try_for_each(Cond::encode_text),
         }
     }
 
@@ -1025,6 +1083,35 @@ struct Layout {
 }
 
 impl Layout {
+    /// The texts the setup compares and assigns, encoded as Windows-1252
+    /// for a data file that is not UTF-8: its fields are compared byte
+    /// by byte, and read as Windows-1252. A text with a character that
+    /// Windows-1252 has not is an error: as any bytes, it could match
+    /// a field of other characters. A commented recode with one is
+    /// skipped with a warning, as a commented rule never makes a read
+    /// fail.
+    fn encode_text(&mut self, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
+        for c in &mut self.deletes {
+            c.encode_text()?;
+        }
+        let mut keep = vec![true; self.assigns.len()];
+        for (i, a) in self.assigns.iter_mut().enumerate() {
+            match (a.cond.encode_text().and_then(|()| a.value.encode_text()), &a.comment) {
+                (Ok(()), _) => {}
+                (Err(e), None) => return Err(e),
+                (Err(_), Some(comment)) => {
+                    keep[i] = false;
+                    let message = format!("skipped commented {comment} (its text has a character that Windows-1252, the data file's encoding, has not)");
+                    warn(warnings, WarningKind::SkippedStatement, message);
+                }
+            }
+        }
+        if keep.contains(&false) {
+            self.retain_assigns(&keep);
+        }
+        Ok(())
+    }
+
     fn find(&self, name: &str) -> Option<usize> {
         self.by_name.get(&name.to_ascii_lowercase()).copied()
     }
@@ -1098,19 +1185,20 @@ fn parse_setup(
                 continue;
             }
         };
+        // SAS reserves no statement's word: `RUN = ...`, `TITLE = ...`
+        // and the like assign a variable of that name, so a statement
+        // whose second token is `=` has no head.
         let head = match &st.toks[0] {
-            Tok::Word(w) => w.to_ascii_uppercase(),
+            Tok::Word(w) if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) => w.to_ascii_uppercase(),
             _ => String::new(),
         };
         let was_after_delete = std::mem::take(&mut after_delete);
         match head.as_str() {
-            // `TITLE = ...` assigns a variable named TITLE.
-            "LIBNAME" | "OPTIONS" | "TITLE" | "FILENAME" if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) => continue,
+            "LIBNAME" | "OPTIONS" | "TITLE" | "FILENAME" => continue,
             // A number's LENGTH sets only how many bytes SAS stores it in.
             // A string's (`LENGTH s $ 5`) can cut what INPUT reads, so it
-            // is skipped with a warning below. `LENGTH = ...` assigns a
-            // variable named LENGTH.
-            "LENGTH" if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) && !st.toks.iter().any(|t| t.is_sym("$")) => continue,
+            // is skipped with a warning below.
+            "LENGTH" if !st.toks.iter().any(|t| t.is_sym("$")) => continue,
             "RUN" | "QUIT" => {
                 in_format = false;
                 in_other_proc = false;
@@ -1194,6 +1282,13 @@ fn parse_setup(
         );
     }
     overlaps(&layout, warnings);
+    // Records are cut at LRECL, so columns past it are always blank.
+    if let Some(l) = layout.lrecl {
+        let past = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().filter(|&e| e > l);
+        if let Some(e) = past {
+            warn(warnings, WarningKind::ShortRecords, format!("INPUT reads to column {e}, past LRECL={l}: columns past {l} are read as blank"));
+        }
+    }
     for st in label_statements {
         parse_label(st, st.src(texts), &layout, &mut labels)?;
     }
@@ -1404,7 +1499,7 @@ fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign
     let var = &layout.vars[target];
     let value = match value {
         Tok::Missing(c) => Const::Missing(*c),
-        _ if var.is_str => Const::Str(String::new()),
+        _ if var.is_str => Const::Str(Vec::new()),
         _ => return Err(format!("it sets the number {} to text", var.name)),
     };
     let mut p = CondParser::new(&t[1..then], layout);
@@ -1578,6 +1673,10 @@ fn parse_infile(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWid
             match t.get(i + 2) {
                 Some(Tok::Num(n)) => {
                     let l: usize = n.parse().map_err(|_| st.error("LRECL is not a whole number"))?;
+                    // Records of no bytes would read every field as blank.
+                    if l == 0 {
+                        return Err(st.error("LRECL=0: a record must hold at least one byte"));
+                    }
                     if l > MAX_COLUMN {
                         return Err(st.error(&format!("LRECL={l} is more than {MAX_COLUMN}")));
                     }
@@ -1590,7 +1689,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWid
             layout.fixed = t.get(i + 2).is_some_and(|x| x.is_word("F") || x.is_word("FB"));
         }
     }
-    if layout.fixed && layout.lrecl.is_none_or(|l| l == 0) {
+    if layout.fixed && layout.lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
     Ok(())
@@ -1877,7 +1976,7 @@ fn constant(t: &[Tok]) -> Option<Const> {
         [Tok::Sym(m), Tok::Num(n)] if m == "-" => num(n).map(|v| Const::Num(-v)),
         [Tok::Sym(m), Tok::Num(n)] if m == "+" => num(n).map(Const::Num),
         [Tok::Missing(c)] => Some(Const::Missing(*c)),
-        [Tok::Str(s)] => Some(Const::Str(s.clone())),
+        [Tok::Str(s)] => Some(Const::Str(s.clone().into_bytes())),
         _ => None,
     }
 }
@@ -2227,6 +2326,13 @@ struct Rec {
     number: usize,
 }
 
+/// Room in `v` for `n` more items, or an error if memory cannot hold
+/// them: a file of many short records takes 24 bytes of index for each,
+/// and failing to allocate them would abort R.
+fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<()> {
+    v.try_reserve_exact(n).map_err(|_| Error::invalid(format!("the {n} records of the data file do not fit in memory")))
+}
+
 /// The data file's records. A UTF-8 byte order mark at the start is not
 /// part of the first. Records end at LF or CRLF, or at CR in a file that
 /// has no LF (as old Mac editors wrote them), which would otherwise be
@@ -2243,6 +2349,7 @@ fn split_records(data: &[u8], layout: &Layout) -> Result<Vec<Rec>> {
                 len % l
             )));
         }
+        reserve(&mut out, len / l)?;
         out.extend((0..len / l).map(|i| Rec { start: first + i * l, end: first + (i + 1) * l, number: i + 1 }));
         return Ok(out);
     }
@@ -2251,7 +2358,7 @@ fn split_records(data: &[u8], layout: &Layout) -> Result<Vec<Rec>> {
     // bytes, and growing the list by doubling would hold up to three
     // times its size at once.
     let ends = data[first..].iter().filter(|&&c| c == eol).count();
-    out.reserve_exact(ends + usize::from(!data[first..].ends_with(&[eol])));
+    reserve(&mut out, ends + usize::from(!data[first..].ends_with(&[eol])))?;
     let mut start = first;
     while start < data.len() {
         let nl = data[start..].iter().position(|&c| c == eol).map_or(data.len(), |p| start + p);
@@ -2547,7 +2654,7 @@ impl Program {
             if let Step::Set { cond, value } = step {
                 if self.test(data, rec, cond, Some((k, Val::Str(v)))) {
                     v = match value {
-                        Const::Str(s) => s.as_bytes().trim_ascii(),
+                        Const::Str(s) => s.trim_ascii(),
                         _ => b"",
                     };
                 }
@@ -2608,7 +2715,7 @@ impl Program {
                     _ => self.base(data, rec, *var).0,
                 };
                 let ord = match (v, value) {
-                    (Val::Str(s), Const::Str(t)) => s.cmp(t.as_bytes()),
+                    (Val::Str(s), Const::Str(t)) => s.cmp(t.as_slice()),
                     (Val::Num(x, c), Const::Num(y)) => order((x, c), (*y, NOT_MISSING)),
                     (Val::Num(x, c), Const::Missing(m)) => order((x, c), (0.0, *m)),
                     _ => return false,

@@ -2,6 +2,22 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* In a Windows-1252 data file, the setup's text in conditions and
+  assignments is taken as Windows-1252: `IF S = 'é'` matched no field,
+  and an assigned `'é'` came out as `Ã©`. Text that Windows-1252 cannot
+  hold is an error there, or a commented recode skipped with a warning.
+* `RUN = ...`, `QUIT = ...`, `DATA = ...`, `PROC = ...`, `INFILE = ...`,
+  `IF = ...`, `INPUT = ...`, `FORMAT = ...` and `LABEL = ...` assign a
+  variable of that name; the first six were taken for the statement and
+  the column dropped without a word, the last three were errors.
+* With `factors = TRUE`, distinct unlabelled values that `as.character()`
+  shows alike, such as 1.0000000000000011 and 1.000000000000002, get
+  their own levels, shown with 17 digits, rather than sharing one.
+* `LRECL=0` is an error; it read every field as blank. An `INPUT`
+  column past `LRECL`, which is always blank, is warned about.
+* A string field whose columns cut a UTF-8 character is warned about,
+  with how many and the first record; it shows `U+FFFD`.
+
 * With `recodes = "tagged"`, a code recoded to `.` is still `.` to the
   statements after it, as with `recodes = "setup"`: `IF X = . THEN X = 5`
   missed values the recode had tagged, so the two modes gave different
@@ -42,6 +58,13 @@
   warning said it read the last columns.
 
 ## Bug fixes
+
+* A data file of more records than memory can index, such as tens of
+  millions of empty lines or one-byte `RECFM=F` records, is an error
+  rather than an abort that takes R down.
+* A setup or data path that is swapped for a pipe after it is checked
+  no longer blocks R while opening it (on macOS, FreeBSD, and Linux on
+  x86, x86-64, ARM, ARM64 and RISC-V 64).
 
 * Crafted files can no longer hang R or fill its memory:
   `read_fixed_width()` refuses a data or setup path that is not a

@@ -16,6 +16,20 @@ pub(crate) fn windows_1252(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// `text` encoded as Windows-1252, the inverse of [`windows_1252`], or
+/// `None` if it has a character Windows-1252 has not.
+pub(crate) fn to_windows_1252(text: &str) -> Option<Vec<u8>> {
+    text.chars()
+        .map(|c| match WINDOWS_1252.iter().position(|&w| w == c) {
+            Some(i) => Some(0x80 + i as u8),
+            None => match u32::from(c) {
+                b @ (0..=0x7f | 0xa0..=0xff) => Some(b as u8),
+                _ => None,
+            },
+        })
+        .collect()
+}
+
 /// Windows-1252 bytes 0x80 to 0x9f. The five bytes the code page leaves
 /// undefined map to the C1 control of the same number, as Latin-1 does.
 const WINDOWS_1252: [char; 32] = [
@@ -33,5 +47,16 @@ mod tests {
     fn decodes_windows_1252() {
         assert_eq!(windows_1252(&[b'a', 0xe9, 0x80]), "aé€");
         assert_eq!(windows_1252(b"plain"), "plain");
+    }
+
+    #[test]
+    fn encodes_windows_1252() {
+        // Every byte round-trips, the five undefined ones included.
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(to_windows_1252(&windows_1252(&all)), Some(all));
+        // U+0080 is not the euro sign's byte, and CJK has no byte.
+        assert_eq!(to_windows_1252("\u{80}"), None);
+        assert_eq!(to_windows_1252("\u{4e2d}"), None);
+        assert_eq!(to_windows_1252("é€"), Some(vec![0xe9, 0x80]));
     }
 }
