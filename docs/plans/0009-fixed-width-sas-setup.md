@@ -93,7 +93,9 @@ buffered file. Each file's text (the setup file; the data file's string
 fields) is read as UTF-8 when the whole file is valid UTF-8 and as
 windows-1252 otherwise (all nine files are ASCII), so there is no
 encoding option; a UTF-8 character cut by a column boundary becomes
-U+FFFD. String columns are decoded into owned text before writing (one
+U+FFFD, with a warning. For a windows-1252 data file, the setup's text
+in conditions and assignments is encoded as windows-1252 before the
+read, since fields are compared byte by byte. String columns are decoded into owned text before writing (one
 string variable in the nine files).
 
 ### Parsing the setup file
@@ -174,7 +176,8 @@ Statements:
 - Otherwise records are lines split at `\n`, with a trailing `\r`
   dropped; a final line without `\n` counts; an empty final line does
   not. With `LRECL`, bytes past it are not read (SAS's behaviour; 1973
-  and 1976). Columns past the end of a line read as blank.
+  and 1976). `LRECL=0` is an error, and an `INPUT` column past `LRECL`
+  is warned about, as it is always blank. Columns past the end of a line read as blank.
 - A warning when any kept record is shorter than the last column the
   `INPUT` reads (capped at `LRECL`): "N records are shorter than column
   C; is this the data file the setup describes?". A warning when no

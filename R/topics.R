@@ -79,8 +79,10 @@
 #' - has a quoted string or a `/*` comment that is not closed, or a
 #'   `LABEL` or `VALUE` whose text is not a quoted string;
 #' - has a name longer than 32 characters, the most SAS allows;
-#' - has `RECFM=F` or `FB` without a positive whole `LRECL`, or a data
-#'   file whose size is not a whole number of such records;
+#' - has `RECFM=F` or `FB` without `LRECL`, an `LRECL` that is not a
+#'   positive whole number, or a data file whose size is not a whole
+#'   number of `RECFM=F` records;
+#' - has a data file whose records need more memory than there is;
 #' - has an `INPUT` column or an `LRECL` past 4,294,967,295;
 #' - sets a number to text, or a string to a number;
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`
@@ -127,7 +129,8 @@
 #'
 #' Columns and `INPUT()` widths count bytes, not characters. In a UTF-8
 #' file, a column boundary inside a multi-byte character gives a string
-#' column a replacement character (`U+FFFD`). A numeric field that is
+#' column a replacement character (`U+FFFD`), with a warning that counts
+#' such fields. A numeric field that is
 #' not a number is read as missing, and an `IF` may then give it a value;
 #' the warning counts the field either way.
 #'
@@ -136,11 +139,12 @@
 #' with a warning that counts such fields.
 #'
 #' The setup and the data are each read as UTF-8 when the whole file is
-#' valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments
-#' in the setup use the UTF-8 bytes of their text against the data's own
-#' bytes. So in a Windows-1252 data file, `IF S = 'é' ...` does not match
-#' a field holding `é`, and a non-ASCII value assigned to a string comes
-#' out garbled.
+#' valid UTF-8, and as Windows-1252 otherwise. The text that conditions
+#' compare and assignments give is taken in the data file's encoding, so
+#' `IF S = 'é' ...` matches a field holding `é` either way. In a
+#' Windows-1252 data file, text with a character Windows-1252 has not,
+#' such as a Chinese character, matches no field and comes out changed where it is
+#' assigned, with a warning.
 #'
 #' @seealso [read_fixed_width()], [datparser_missing], [datparser_conditions]
 #' @name datparser_setup
@@ -293,6 +297,11 @@ NULL
 #'   and the first record;
 #' - string fields holding a NUL byte, where R ends the string, with how
 #'   many and the first record;
+#' - string fields of a UTF-8 data file whose columns cut a character,
+#'   which shows as `U+FFFD`, with how many and the first record;
+#' - text in the setup's conditions or assignments that a Windows-1252
+#'   data file cannot hold;
+#' - an `INPUT` column past `LRECL`, which is always blank;
 #' - records shorter than the last column `INPUT` reads (or than
 #'   `LRECL`, if that is smaller), which often
 #'   means the data file is not the one the setup describes;
@@ -302,8 +311,9 @@ NULL
 #' - `DATA` data set options and `INFILE` options that are ignored, and
 #'   an `INPUT` that SAS would read from the next record.
 #'
-#' The messages about the data (fields that are not numbers or hold a
-#' NUL, short records, no record kept) come first, then the value labels
+#' The messages about the data (fields that are not numbers, hold a NUL
+#' or have a character cut, text the data's encoding cannot hold, short
+#' records, no record kept) come first, then the value labels
 #' with stray quotes, then the rest, in the warning and in the
 #' attribute alike, so that a setup with many warnings cannot hide what
 #' the data hold. After 1,000 warnings, one message says there are more.

@@ -335,7 +335,8 @@ condition that reads a variable an earlier statement assigned.
 `?datparser_setup` lists them all.
 
 Columns count bytes. Setup and data files are read as UTF-8 when the
-whole file is valid UTF-8, and as Windows-1252 otherwise.
+whole file is valid UTF-8, and as Windows-1252 otherwise; the setup's
+text in conditions and assignments follows the data file's encoding.
 
 ## Warnings and errors
 

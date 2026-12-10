@@ -113,7 +113,10 @@ the attribute through \code{filter()} and \code{arrange()} but not through
 With \code{factors = TRUE}, a column with value labels on any number is
 a factor whose levels are, in order of value, the labelled codes and
 the unlabelled values read; codes with the same text share a level,
-and every missing value is \code{NA}.
+and every missing value is \code{NA}. Unlabelled values are shown as
+\code{as.character()} shows them, or with 17 digits where two distinct
+values would otherwise show alike (\code{haven::as_factor()} would merge
+them into one level).
 
 Statements the reader does not run (other data-step code, ranges in
 \code{VALUE}) are skipped with one warning of class

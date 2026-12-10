@@ -92,8 +92,10 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 \item has a quoted string or a \verb{/*} comment that is not closed, or a
 \code{LABEL} or \code{VALUE} whose text is not a quoted string;
 \item has a name longer than 32 characters, the most SAS allows;
-\item has \code{RECFM=F} or \code{FB} without a positive whole \code{LRECL}, or a data
-file whose size is not a whole number of such records;
+\item has \code{RECFM=F} or \code{FB} without \code{LRECL}, an \code{LRECL} that is not a
+positive whole number, or a data file whose size is not a whole
+number of \code{RECFM=F} records;
+\item has a data file whose records need more memory than there is;
 \item has an \code{INPUT} column or an \code{LRECL} past 4,294,967,295;
 \item sets a number to text, or a string to a number;
 \item uses \code{INPUT()} on a numeric variable, or to make a variable \code{INPUT}
@@ -145,7 +147,8 @@ the part that is there.
 
 Columns and \code{INPUT()} widths count bytes, not characters. In a UTF-8
 file, a column boundary inside a multi-byte character gives a string
-column a replacement character (\code{U+FFFD}). A numeric field that is
+column a replacement character (\code{U+FFFD}), with a warning that counts
+such fields. A numeric field that is
 not a number is read as missing, and an \code{IF} may then give it a value;
 the warning counts the field either way.
 
@@ -154,11 +157,12 @@ part of either. A NUL byte in a string field ends the string in R,
 with a warning that counts such fields.
 
 The setup and the data are each read as UTF-8 when the whole file is
-valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments
-in the setup use the UTF-8 bytes of their text against the data's own
-bytes. So in a Windows-1252 data file, \verb{IF S = 'é' ...} does not match
-a field holding \code{é}, and a non-ASCII value assigned to a string comes
-out garbled.
+valid UTF-8, and as Windows-1252 otherwise. The text that conditions
+compare and assignments give is taken in the data file's encoding, so
+\verb{IF S = 'é' ...} matches a field holding \code{é} either way. In a
+Windows-1252 data file, text with a character Windows-1252 has not,
+such as a Chinese character, matches no field and comes out changed where it is
+assigned, with a warning.
 }
 
 \seealso{

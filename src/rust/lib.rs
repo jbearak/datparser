@@ -140,7 +140,7 @@ fn read_file(p: &str) -> Result<Vec<u8>, String> {
     if !std::fs::metadata(p).map_err(err)?.is_file() {
         return Err(format!("{p}: not a regular file"));
     }
-    let mut f = std::fs::File::open(p).map_err(err)?;
+    let mut f = open(p).map_err(err)?;
     let meta = f.metadata().map_err(err)?;
     if !meta.is_file() {
         return Err(format!("{p}: not a regular file"));
@@ -152,6 +152,40 @@ fn read_file(p: &str) -> Result<Vec<u8>, String> {
     bytes.try_reserve_exact(size).map_err(|_| format!("{p}: its {size} bytes do not fit in memory"))?;
     f.read_to_end(&mut bytes).map_err(err)?;
     Ok(bytes)
+}
+
+/// `p` opened to read. Where the flag's value is known, without
+/// blocking: a path swapped for a FIFO after the check above would
+/// otherwise block the open until something writes to it. A regular
+/// file reads the same either way.
+fn open(p: &str) -> std::io::Result<std::fs::File> {
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    const NONBLOCK: Option<i32> = Some(0x0004);
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")
+    ))]
+    const NONBLOCK: Option<i32> = Some(0o4000);
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+        target_os = "freebsd",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")
+            )
+        ))
+    ))]
+    const NONBLOCK: Option<i32> = None;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    if let Some(flag) = NONBLOCK {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(flag);
+    }
+    options.open(p)
 }
 
 /// `std::slice::from_raw_parts`, but empty when `n` is 0: R gives a

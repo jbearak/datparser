@@ -132,3 +132,55 @@ test_that("characters that hide or break a line are escaped in messages", {
   w <- tryCatch(read_fixed_width(f[["data"]], f[["setup"]]), warning = identity)
   expect_match(conditionMessage(w), "x\\u{2028}y\\u{200b}z\\u{e0041}", fixed = TRUE)
 })
+
+test_that("the setup's text is compared and assigned in a Windows-1252 data file's encoding", {
+  # The setup's text was compared with the data's bytes as UTF-8, so a
+  # condition on an accented letter never held, and an assigned one came
+  # out as two characters.
+  utf8 <- function(x) charToRaw(enc2utf8(x))
+  setup <- c(utf8("DATA; INPUT S $ 1 X 2 T $ 3;\nIF S = '\u00e9' THEN X = 9;\nIF S = '\u00e9' THEN T = '\u00e8\u20ac';"))
+  f <- hostile_files(setup, as.raw(c(0xe9, 0x31, 0x20, 0x0a, 0x61, 0x31, 0x20)))
+  df <- read_fixed_width(f[["data"]], f[["setup"]])
+  expect_identical(df$S, c("\u00e9", "a"))
+  expect_identical(df$X, c(9L, 1L))
+  expect_identical(df$T, c("\u00e8\u20ac", ""))
+  # One stray byte makes the whole file Windows-1252, and the setup's
+  # text follows it.
+  f <- hostile_files(utf8("DATA; INPUT K 1 S $ 2;\nIF K = 1 THEN S = '\u00e9';"), as.raw(c(0x31, 0x20, 0x0a, 0x32, 0xff)))
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$S, c("\u00e9", "\u00ff"))
+  # Text Windows-1252 has no byte for is warned about.
+  f <- hostile_files(utf8("DATA; INPUT S $ 1;\nIF S = '\u4e2d' THEN S = 'x';"), as.raw(c(0xe9)))
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "1 texts .* Windows-1252")
+})
+
+test_that("a character cut by a field's columns is warned about", {
+  f <- hostile_files("DATA; INPUT S $ 1-2 T $ 3-4;", charToRaw(enc2utf8("a\u00e9b")))
+  w <- tryCatch(read_fixed_width(f[["data"]], f[["setup"]]), warning = identity)
+  expect_match(conditionMessage(w), "S: 1 values have a character cut")
+})
+
+test_that("LRECL=0 is an error, and INPUT past LRECL is warned about", {
+  # LRECL=0 without RECFM=F read every field as blank, without a word.
+  f <- hostile_files("DATA; INFILE x LRECL=0; INPUT A 1-3;", c("123", "456"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "LRECL=0")
+  f <- hostile_files("DATA; INFILE x LRECL=2; INPUT A 1-3;", c("123", "456"))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "past LRECL=2")
+  expect_identical(df$A, c(12L, 45L))
+})
+
+test_that("a variable named like a statement is assigned, not taken for the statement", {
+  # RUN = ... ended the step, and the column was dropped without a word.
+  for (name in c("RUN", "QUIT", "DATA", "PROC", "INFILE", "IF", "INPUT", "FORMAT", "LABEL")) {
+    f <- hostile_files(sprintf("DATA; INPUT S $ 1; %s = INPUT(S, 1.);", name), "7")
+    df <- read_fixed_width(f[["data"]], f[["setup"]])
+    expect_identical(names(df), c("S", name))
+    expect_identical(df[[name]], 7L)
+  }
+})
+
+test_that("factors keep apart values that print alike with 15 digits", {
+  f <- hostile_files("PROC FORMAT; VALUE f 0 = 'zero'; DATA; INPUT X 1-17; FORMAT X f.;", c("1.000000000000001", "1.000000000000002"))
+  x <- read_fixed_width(f[["data"]], f[["setup"]], factors = TRUE)$X
+  expect_identical(as.integer(x), 2:3)
+  expect_identical(levels(x), c("zero", "1.0000000000000011", "1.000000000000002"))
+})
