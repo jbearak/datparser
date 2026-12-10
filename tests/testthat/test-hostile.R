@@ -1,0 +1,84 @@
+# Crafted setup and data files: each read is right, bounded or refused,
+# never wrong, slow or a crash. The inputs are written here.
+
+hostile_files <- function(setup, data) {
+  dir <- tempfile()
+  dir.create(dir)
+  sas <- file.path(dir, "x.sas")
+  dat <- file.path(dir, "x.dat")
+  if (is.raw(setup)) writeBin(setup, sas) else writeBin(charToRaw(paste(setup, collapse = "\n")), sas)
+  if (is.raw(data)) writeBin(data, dat) else writeBin(charToRaw(paste(data, collapse = "\n")), dat)
+  c(data = dat, setup = sas)
+}
+
+test_that("a long IN list neither nests nor overflows the stack", {
+  # Read in a fresh R: an overflow would end the process, not fail a test.
+  f <- hostile_files(
+    c("DATA; INPUT X 1-6;", paste0("IF X IN (", paste(1:300000, collapse = ","), ") THEN X = .;")),
+    c("99999", "300001")
+  )
+  out <- fresh_r(sprintf(
+    'x <- datparser::read_fixed_width("%s", "%s")$X; cat("got", is.na(x[1]), x[2], "\\n")',
+    gsub("\\\\", "/", f[["data"]]), gsub("\\\\", "/", f[["setup"]])
+  ))
+  expect_true(any(out == "got TRUE 300001 "), info = paste(out, collapse = "\n"))
+})
+
+test_that("columns past the last a record may have are refused", {
+  f <- hostile_files("DATA; INPUT A 1-2 B 18446744073709551615;", c("1199", "2299"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "is past 4294967295")
+})
+
+test_that("byte order marks and CR line ends are read", {
+  bom <- as.raw(c(0xef, 0xbb, 0xbf))
+  f <- hostile_files(c(bom, charToRaw("DATA; INPUT A 1-2 B 3-4;")), c(bom, charToRaw("1199\n2299\n")))
+  df <- read_fixed_width(f[["data"]], f[["setup"]])
+  expect_identical(df$A, c(11L, 22L))
+  expect_identical(df$B, c(99L, 99L))
+  f <- hostile_files("DATA; INPUT A 1-2 B 3-4;", charToRaw("1199\r2299\r3399\r"))
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$A, c(11L, 22L, 33L))
+})
+
+test_that("control characters from the setup reach messages escaped", {
+  f <- hostile_files(c("DATA; INPUT A 1-2;", "TITLE2 '\033]0;title\007';", "FOO '\033[2J';"), "11")
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  w <- attr(df, "warnings")
+  expect_false(any(grepl("[\001-\037]", w)))
+  expect_true(any(grepl("\\u{1b}[2J", w, fixed = TRUE)))
+  f <- hostile_files(c("DATA; INPUT A 1-2;", "FOO '\u061c\u202e';"), "11")
+  w <- attr(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]])), "warnings")
+  expect_true(any(grepl("\\u{61c}\\u{202e}", w, fixed = TRUE)))
+})
+
+test_that("columns that share value labels share one vector", {
+  f <- hostile_files(c(
+    "PROC FORMAT; VALUE f 1='one' 2='two';",
+    "DATA; INPUT A 1 B 2 C 3; FORMAT A B f.;"
+  ), "121")
+  df <- read_fixed_width(f[["data"]], f[["setup"]])
+  expect_identical(attr(df$A, "labels"), c(one = 1, two = 2))
+  expect_identical(attr(df$B, "labels"), attr(df$A, "labels"))
+  expect_null(attr(df$C, "labels"))
+  # Changing one column's labels leaves the other's alone.
+  attr(df$A, "labels")[1] <- 9
+  expect_identical(attr(df$B, "labels"), c(one = 1, two = 2))
+  fa <- read_fixed_width(f[["data"]], f[["setup"]], factors = TRUE)
+  expect_identical(levels(fa$B), c("one", "two"))
+})
+
+test_that("reads that would take too long or too much memory are refused", {
+  # 3,000 variables over 100,000 empty lines.
+  vars <- paste0("V", 1:3000)
+  f <- hostile_files(c("DATA;", paste("INPUT", paste(vars, "1", collapse = " "), ";")), rep("", 100000))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "read fewer columns")
+  expect_identical(nrow(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]], col_select = 1:3))), 99999L)
+  # One long VALUE list given to 1,000 variables.
+  labels <- paste0(1:1000, "='", strrep("x", 100), "'", collapse = " ")
+  f <- hostile_files(c(
+    paste("PROC FORMAT; VALUE f", labels, ";"),
+    "DATA;", paste("INPUT", paste(vars[1:1000], "1", collapse = " "), ";"),
+    paste("FORMAT", paste(vars[1:1000], collapse = " "), "f.;")
+  ), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "bytes of value labels")
+  expect_length(attr(read_fixed_width(f[["data"]], f[["setup"]], col_select = 1:2)$V2, "labels"), 1000)
+})

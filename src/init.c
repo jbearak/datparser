@@ -32,6 +32,8 @@ int datparser_fill(const Table *t, size_t m, const size_t *ks, const int *kinds,
                    size_t n);
 void datparser_string(const Table *t, size_t k, size_t row, const char **ptr, size_t *len);
 size_t datparser_nlabels(const Table *t, size_t k);
+size_t datparser_label_set(const Table *t, size_t k);
+size_t datparser_nsets(const Table *t);
 void datparser_value_label(const Table *t, size_t k, size_t i, double *code, const char **ptr, size_t *len);
 
 // Rows filled between checks for Ctrl-C.
@@ -129,8 +131,9 @@ static SEXP fw_names(SEXP p) {
 // One column of kind `kind` (0 integers, 1 doubles, 2 strings): rows
 // first..first + n of variable k, with its attributes `label` and
 // `labels` (the codes, .a to .z tagged, named by their text). A string
-// column is filled here, a numeric one by fw_read.
-static SEXP column(const Table *t, size_t k, size_t first, size_t n, int kind) {
+// column is filled here, a numeric one by fw_read. Columns that share a
+// value-label set share its vector, kept in the list `sets`.
+static SEXP column(const Table *t, size_t k, size_t first, size_t n, int kind, SEXP sets) {
   const char *p;
   size_t len;
   SEXP x;
@@ -151,17 +154,22 @@ static SEXP column(const Table *t, size_t k, size_t first, size_t n, int kind) {
     Rf_setAttrib(x, Rf_install("label"), label);
     UNPROTECT(1);
   }
-  size_t nl = datparser_nlabels(t, k);
-  if (nl) {
-    SEXP codes = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) nl));
-    SEXP texts = PROTECT(Rf_allocVector(STRSXP, (R_xlen_t) nl));
-    for (size_t i = 0; i < nl; i++) {
-      datparser_value_label(t, k, i, REAL(codes) + i, &p, &len);
-      SET_STRING_ELT(texts, (R_xlen_t) i, utf8(p, len));
+  size_t set = datparser_label_set(t, k);
+  if (set) {
+    SEXP codes = VECTOR_ELT(sets, (R_xlen_t) (set - 1));
+    if (codes == R_NilValue) {
+      size_t nl = datparser_nlabels(t, k);
+      codes = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) nl));
+      SEXP texts = PROTECT(Rf_allocVector(STRSXP, (R_xlen_t) nl));
+      for (size_t i = 0; i < nl; i++) {
+        datparser_value_label(t, k, i, REAL(codes) + i, &p, &len);
+        SET_STRING_ELT(texts, (R_xlen_t) i, utf8(p, len));
+      }
+      Rf_setAttrib(codes, R_NamesSymbol, texts);
+      SET_VECTOR_ELT(sets, (R_xlen_t) (set - 1), codes);
+      UNPROTECT(2);
     }
-    Rf_setAttrib(codes, R_NamesSymbol, texts);
     Rf_setAttrib(x, Rf_install("labels"), codes);
-    UNPROTECT(2);
   }
   UNPROTECT(1);
   return x;
@@ -193,6 +201,7 @@ static SEXP fw_read(SEXP setup, SEXP data, SEXP recodes, SEXP cols, SEXP skip, S
 
   const char *names[] = {"columns", "nrow", "letters", "warnings", ""};
   SEXP out = PROTECT(Rf_mkNamed(VECSXP, names));
+  SEXP sets = PROTECT(Rf_allocVector(VECSXP, (R_xlen_t) datparser_nsets(t)));
   SEXP columns = Rf_allocVector(VECSXP, ncols);
   SET_VECTOR_ELT(out, 0, columns);
   SET_VECTOR_ELT(out, 1, Rf_ScalarReal((double) n));
@@ -203,7 +212,7 @@ static SEXP fw_read(SEXP setup, SEXP data, SEXP recodes, SEXP cols, SEXP skip, S
   for (R_xlen_t j = 0; j < ncols; j++) {
     size_t k = (size_t) INTEGER(cols)[j];
     int kind = datparser_kind(t, k, first, n);
-    SEXP x = column(t, k, first, n, kind);
+    SEXP x = column(t, k, first, n, kind, sets);
     SET_VECTOR_ELT(columns, j, x);
     if (kind != 2) {
       ks[m] = k;
@@ -227,7 +236,7 @@ static SEXP fw_read(SEXP setup, SEXP data, SEXP recodes, SEXP cols, SEXP skip, S
     SET_STRING_ELT(warnings, (R_xlen_t) i, utf8(p, len));
   }
   free_table(holder);
-  UNPROTECT(2);
+  UNPROTECT(3);
   return out;
 }
 

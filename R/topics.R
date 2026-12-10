@@ -10,7 +10,7 @@
 #' \describe{
 #' \item{`DATA`}{Starts the data step. `INPUT`, `IF` and assignments count only inside one. The step lasts until the next `PROC` or `DATA`; `RUN` does not end it.}
 #' \item{`INPUT name [$] start[-end] ...`}{Defines each variable and its columns, counted in bytes from 1. `$` makes a string. Columns may overlap: one variable's columns may lie inside another's, as a recode over its parts does, but two ranges that run into each other, such as 1-4 and 4-7, get a warning. A trailing `@` is allowed. A name read twice keeps its first position and the last columns given, with a warning.}
-#' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`.}
+#' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF, or CR in a file with no LF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`.}
 #' \item{`IF cond THEN DELETE;`}{Drops the records `cond` holds for, before `skip` and `n_max` count. May be followed by `ELSE INPUT ...;`, which defines more variables, as in `INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;`.}
 #' \item{`IF cond THEN X = value;`}{Sets `X` to a number, a quoted string, `.` or `.A` to `.Z` where `cond` holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which `recodes` controls ([datparser_missing]); every other one runs under every `recodes` mode, if the order rules below allow it.}
 #' \item{`X = INPUT(S, w.);`}{Makes a numeric variable `X` from the first `w` bytes of the string variable `S`.}
@@ -49,7 +49,8 @@
 #' - `IF` statements of other forms, such as `NOT IN`, a list with a
 #'   range (`IN (1:5)`) or with a signed number not set off by a comma
 #'   (`IN (1 -2)`), or an action other than `DELETE` or setting one
-#'   variable to a constant.
+#'   variable to a constant, or a condition with parentheses nested more
+#'   than 64 deep.
 #' - `IF cond THEN DO;` and `END;`. **The statements between them are not
 #'   skipped**: the reader reads each on its own, so an `IF` inside the
 #'   block runs on every record, without the block's condition. For
@@ -79,6 +80,7 @@
 #'   whose text is not a quoted string;
 #' - has `RECFM=F` or `FB` without a positive whole `LRECL`, or a data
 #'   file whose size is not a whole number of such records;
+#' - has an `INPUT` column or an `LRECL` past 4,294,967,295;
 #' - sets a number to text, or a string to a number;
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`
 #'   already defines;
@@ -94,6 +96,26 @@
 #' several. A setup with no `INPUT`, a `DELETE` order error and a data
 #' file of partial `RECFM=F` records do not.
 #'
+#' The reader also stops, before it reads any values, when a read would
+#' take far more work or memory than the files' sizes call for, as a
+#' crafted setup can make it:
+#' - when reading the columns selected from the records kept would take
+#'   more than 32 units of work for each byte of the data file (and at
+#'   least 2^28). Each value counts 8 for a number, the bytes R stores it
+#'   in, or 32 and its text for a string; each byte its field holds, and
+#'   each comparison its `IF` statements make (with the bytes of the
+#'   field it reads), count too, as does each comparison of record
+#'   selection on each record. Every variable has a value in every
+#'   record, blank past the record's end, so a few megabytes of empty
+#'   lines read through thousands of variables would otherwise fill
+#'   memory. A setup whose variables each read their own columns costs
+#'   about nine for each byte;
+#' - when the columns selected would carry more value labels than four
+#'   bytes for each byte of the setup (and at least 64 MiB), counting
+#'   each label's text and 16 bytes, once for each column that has it.
+#'
+#' Selecting fewer columns with `col_select` makes either read possible.
+#'
 #' @section Values and text:
 #' A field's leading and trailing blanks are dropped. A numeric field
 #' that is blank or `.` is missing. A numeric field may have a sign, a
@@ -107,6 +129,10 @@
 #' column a replacement character (`U+FFFD`). A numeric field that is
 #' not a number is read as missing, and an `IF` may then give it a value;
 #' the warning counts the field either way.
+#'
+#' A UTF-8 byte order mark at the start of the setup or the data is not
+#' part of either. A NUL byte in a string field ends the string in R,
+#' with a warning that counts such fields.
 #'
 #' The setup and the data are each read as UTF-8 when the whole file is
 #' valid UTF-8, and as Windows-1252 otherwise. Conditions and assignments
@@ -262,22 +288,28 @@ NULL
 #' - `INPUT` reading two variables from ranges that run into each other,
 #'   neither inside the other, such as 1-4 and 4-7, which usually
 #'   means a misprinted column in the setup (both are still read as
-#'   given);
+#'   given); after 100 such pairs, one message says there are more;
 #' - numeric fields that are not numbers, read as `NA`, with how many
 #'   and the first record;
+#' - string fields holding a NUL byte, where R ends the string, with how
+#'   many and the first record;
 #' - records shorter than the last column `INPUT` reads (or than
 #'   `LRECL`, if that is smaller), which often
 #'   means the data file is not the one the setup describes;
 #' - no record kept.
 #'
-#' The last three look at every record the setup keeps, not only the
-#' rows `skip` and `n_max` return. The count of fields that are not
-#' numbers covers only the columns `col_select` picks; the check for
+#' The last four look at every record the setup keeps, not only the
+#' rows `skip` and `n_max` return. The counts of fields that are not
+#' numbers or hold a NUL cover only the columns `col_select` picks; the check for
 #' short records and the setup's own messages cover the whole setup.
 #'
 #' A variable label with stray quotes, such as
 #' `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"`, is read from its
 #' first quote to its last without a warning.
+#'
+#' Messages quote the setup's text, so in them control characters and
+#' the characters that reorder text on screen are written as escapes
+#' such as `\u{1b}`.
 #'
 #' The warning also has class `datakit_fixed_width_warning`, its class
 #' before datparser.

@@ -33,23 +33,29 @@ last columns' values);
 \item \code{INPUT} reading two variables from ranges that run into each other,
 neither inside the other, such as 1-4 and 4-7, which usually
 means a misprinted column in the setup (both are still read as
-given);
+given); after 100 such pairs, one message says there are more;
 \item numeric fields that are not numbers, read as \code{NA}, with how many
 and the first record;
+\item string fields holding a NUL byte, where R ends the string, with how
+many and the first record;
 \item records shorter than the last column \code{INPUT} reads (or than
 \code{LRECL}, if that is smaller), which often
 means the data file is not the one the setup describes;
 \item no record kept.
 }
 
-The last three look at every record the setup keeps, not only the
-rows \code{skip} and \code{n_max} return. The count of fields that are not
-numbers covers only the columns \code{col_select} picks; the check for
+The last four look at every record the setup keeps, not only the
+rows \code{skip} and \code{n_max} return. The counts of fields that are not
+numbers or hold a NUL cover only the columns \code{col_select} picks; the check for
 short records and the setup's own messages cover the whole setup.
 
 A variable label with stray quotes, such as
 \verb{X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"}, is read from its
 first quote to its last without a warning.
+
+Messages quote the setup's text, so in them control characters and
+the characters that reorder text on screen are written as escapes
+such as \verb{\\u\{1b\}}.
 
 The warning also has class \code{datakit_fixed_width_warning}, its class
 before datparser.
