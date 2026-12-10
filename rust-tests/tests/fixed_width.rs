@@ -1608,3 +1608,17 @@ fn a_commented_format_with_a_long_name_is_classified_without_copies() {
     let e = err(&format!("DATA; INPUT X 1;\n/* FORMAT {vars} {}.; */", "F".repeat(200_000)), "1\n");
     assert!(e.contains("is longer than 32 characters"), "{e}");
 }
+
+#[test]
+fn the_datas_warnings_come_first_and_are_not_crowded_out() {
+    // A setup with more than a thousand warnings of its own hid the
+    // warning that a field was not a number.
+    let g = read(&format!("DATA; INPUT A 1-2; {}", "a; ".repeat(1500)), "1x\n22\n", Recodes::Setup);
+    assert_eq!(g.warnings.len(), 1001);
+    assert_eq!(g.warnings[0].0, WarningKind::NotANumber, "{:?}", g.warnings[0]);
+    assert!(g.warnings[1000].1.contains("only the first 1000 are listed"), "{:?}", g.warnings[1000]);
+    // Then labels with stray quotes, then the rest.
+    let setup = "PROC FORMAT; VALUE f 1=\"a \"b\" c\"; DATA; INPUT A 1-2; FORMAT A f.; junk;";
+    let g = read(setup, "1x\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::NotANumber, WarningKind::ValueLabelQuotes, WarningKind::SkippedStatement]);
+}

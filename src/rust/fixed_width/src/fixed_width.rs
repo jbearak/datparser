@@ -303,6 +303,9 @@ impl<'d> FixedWidth<'d> {
                 warn(&mut warnings, WarningKind::SkippedStatement, String::new());
             }
         }
+        // What the data say, apart from the setup's warnings, so that a
+        // setup with many cannot crowd them out.
+        let mut data_warnings = Vec::new();
         let n = layout.vars.len();
         let wanted: Vec<bool> = match columns {
             None => vec![true; n],
@@ -341,7 +344,7 @@ impl<'d> FixedWidth<'d> {
             return Err(too_much(&format!("reading {} records of the columns asked for", kept.len())));
         }
         if kept.is_empty() {
-            warn(&mut warnings, WarningKind::NoRecords, "no record of the data file was kept".into());
+            warn(&mut data_warnings, WarningKind::NoRecords, "no record of the data file was kept".into());
         }
         let layout = &program.layout;
         let last_col = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().unwrap_or(0);
@@ -349,7 +352,7 @@ impl<'d> FixedWidth<'d> {
         let short = kept.iter().filter(|r| r.end - r.start < last_col).count();
         if short > 0 {
             warn(
-                &mut warnings,
+                &mut data_warnings,
                 WarningKind::ShortRecords,
                 format!("{short} records are shorter than column {last_col}; is this the data file the setup describes?"),
             );
@@ -384,7 +387,7 @@ impl<'d> FixedWidth<'d> {
         for (k, &(count, first)) in bad.iter().enumerate() {
             if count > 0 {
                 warn(
-                    &mut warnings,
+                    &mut data_warnings,
                     WarningKind::NotANumber,
                     format!("{}: {count} values are not numbers and read as `.` (the first in record {first} of the data file)", layout.vars[k].name),
                 );
@@ -393,14 +396,14 @@ impl<'d> FixedWidth<'d> {
         for (k, &(count, first)) in nul.iter().enumerate() {
             if count > 0 {
                 warn(
-                    &mut warnings,
+                    &mut data_warnings,
                     WarningKind::NulInString,
                     format!("{}: {count} values hold a NUL byte, where R's strings end (the first in record {first} of the data file)", layout.vars[k].name),
                 );
             }
         }
         let sets = program.value_label_sets(&wanted, label_allowance(setup_bytes))?;
-        Ok((FixedWidth { data, program, kept, stats, strings, sets }, warnings))
+        Ok((FixedWidth { data, program, kept, stats, strings, sets }, data_first(data_warnings, warnings)))
     }
 
     /// The number of records kept.
@@ -470,6 +473,33 @@ fn warn(warnings: &mut Vec<FixedWidthWarning>, kind: WarningKind, message: Strin
         }),
         std::cmp::Ordering::Greater => {}
     }
+}
+
+/// The warnings in the order they are shown: those about the data (bad
+/// values, short records), then value labels with stray quotes, then the
+/// rest, under one cap of [`MAX_WARNINGS`]. Each list may already end in
+/// its own line saying there are more.
+fn data_first(data: Vec<FixedWidthWarning>, setup: Vec<FixedWidthWarning>) -> Vec<FixedWidthWarning> {
+    // The kind of a list's line saying there are more, kept for the
+    // line that ends the whole.
+    let mut more = None;
+    let mut cut = |mut ws: Vec<FixedWidthWarning>| {
+        if ws.len() > MAX_WARNINGS {
+            more = more.or(Some(ws[MAX_WARNINGS].kind));
+            ws.truncate(MAX_WARNINGS);
+        }
+        ws
+    };
+    let (data, setup) = (cut(data), cut(setup));
+    let (quotes, rest): (Vec<_>, Vec<_>) = setup.into_iter().partition(|w| w.kind == WarningKind::ValueLabelQuotes);
+    let mut out = Vec::new();
+    for w in data.into_iter().chain(quotes).chain(rest) {
+        warn(&mut out, w.kind, w.message);
+    }
+    if let (Some(kind), MAX_WARNINGS) = (more, out.len()) {
+        warn(&mut out, kind, String::new());
+    }
+    out
 }
 
 /// The UTF-8 byte order mark, which some editors write at the start of
@@ -643,7 +673,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 i = body;
             } else {
                 if commented_recodes && between {
-                    out.push(Item::Comment(comment_unit(src, body, end, file, line)));
+                    push_comment(&mut out, comment_unit(src, body, end, file, line));
                 }
                 line += b[i..end].iter().filter(|&&c| c == b'\n').count();
                 if close == Some(end) {
@@ -659,13 +689,18 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 i += 1;
             }
             if commented_recodes && close.is_none() && i < b.len() {
-                out.push(Item::Comment(comment_unit(src, first.0 + 1, i, file, first.1)));
+                push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1));
             }
             i += 1;
         } else if c == b';' {
             if !toks.is_empty() {
                 let loc = Loc { file, line: start_line };
-                out.push(Item::Statement(Statement { loc, toks: std::mem::take(&mut toks), spans: std::mem::take(&mut spans) }));
+                // Trimmed, as a setup of many short statements would
+                // otherwise hold several times their size in spare room.
+                let (mut t, mut sp) = (std::mem::take(&mut toks), std::mem::take(&mut spans));
+                t.shrink_to_fit();
+                sp.shrink_to_fit();
+                out.push(Item::Statement(Statement { loc, toks: t, spans: sp }));
             }
             i += 1;
         } else {
@@ -692,6 +727,15 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans }));
     }
     Ok(out)
+}
+
+/// Keep a comment that may hold recodes: one with no statements in it
+/// holds none, and a setup of many such comments would otherwise take
+/// memory far beyond its size.
+fn push_comment(out: &mut Vec<Item>, unit: Unit) {
+    if !unit.pieces.is_empty() {
+        out.push(Item::Comment(unit));
+    }
 }
 
 /// The statements of `src`, with no comment read as code.
@@ -752,6 +796,8 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
         if !ok {
             pieces.push(None);
         } else if !toks.is_empty() {
+            toks.shrink_to_fit();
+            spans.shrink_to_fit();
             pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans }));
         }
         line_at += b[a..stop].iter().filter(|&&c| c == b'\n').count();
@@ -1000,7 +1046,13 @@ fn parse_setup(
     let several = texts.len() > 1;
     let mut items = Vec::new();
     for (k, src) in texts.iter().enumerate() {
-        items.extend(statements(src, several.then_some(k + 1), commented_formats, commented_recodes, false)?);
+        let more = statements(src, several.then_some(k + 1), commented_formats, commented_recodes, false)?;
+        // The first file's list is taken whole, not copied.
+        if items.is_empty() {
+            items = more;
+        } else {
+            items.extend(more);
+        }
     }
     let mut layout = Layout::default();
     let mut in_format = false;
@@ -2004,35 +2056,59 @@ fn check_order(layout: &Layout, keep: &[bool]) -> Result<()> {
 // ---------------------------------------------------------------------
 // Records
 
-/// The lengths of a list of records, sorted, to count the bytes a field
-/// holds over all of them without reading each.
+/// The lengths of a list of records, to count the bytes a field holds
+/// over all of them without reading each: each distinct length, sorted,
+/// with how many records have it. Distinct lengths that sum to at most
+/// the file's size number at most about the square root of twice it, so
+/// this stays small however many records there are.
 struct Lengths {
-    sorted: Vec<usize>,
-    /// `sum[i]`: the sum of the first `i` lengths.
+    /// Each distinct length, ascending.
+    lens: Vec<usize>,
+    /// `below[i]`: how many records are shorter than `lens[i]`, and
+    /// `below[lens.len()]` how many there are in all.
+    below: Vec<usize>,
+    /// `sum[i]`: the sum of the lengths shorter than `lens[i]`.
     sum: Vec<usize>,
 }
 
 impl Lengths {
     fn new(recs: &[Rec]) -> Self {
-        let mut sorted: Vec<usize> = recs.iter().map(|r| r.end - r.start).collect();
-        sorted.sort_unstable();
-        let sum = std::iter::once(0)
-            .chain(sorted.iter().scan(0usize, |t, &l| {
-                *t = t.saturating_add(l);
-                Some(*t)
-            }))
-            .collect();
-        Lengths { sorted, sum }
+        // Short lengths are counted in a table, long ones (of which there
+        // are few, as they add up to at most the file) in a map.
+        const SHORT: usize = 1 << 16;
+        let mut short = vec![0usize; recs.iter().map(|r| r.end - r.start + 1).max().unwrap_or(0).min(SHORT)];
+        let mut long: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        for r in recs {
+            let l = r.end - r.start;
+            match short.get_mut(l) {
+                Some(c) => *c += 1,
+                None => *long.entry(l).or_default() += 1,
+            }
+        }
+        let pairs: Vec<(usize, usize)> =
+            short.into_iter().enumerate().filter(|&(_, c)| c > 0).chain(long).collect();
+        let mut below = Vec::with_capacity(pairs.len() + 1);
+        let mut sum = Vec::with_capacity(pairs.len() + 1);
+        let (mut n, mut t) = (0usize, 0usize);
+        for &(l, c) in &pairs {
+            below.push(n);
+            sum.push(t);
+            n += c;
+            t = t.saturating_add(l.saturating_mul(c));
+        }
+        below.push(n);
+        sum.push(t);
+        Lengths { lens: pairs.into_iter().map(|(l, _)| l).collect(), below, sum }
     }
 
     fn rows(&self) -> usize {
-        self.sorted.len()
+        self.below[self.lens.len()]
     }
 
     /// The sum over the records of the smaller of their length and `x`.
     fn upto(&self, x: usize) -> usize {
-        let i = self.sorted.partition_point(|&l| l < x);
-        self.sum[i].saturating_add((self.sorted.len() - i).saturating_mul(x))
+        let i = self.lens.partition_point(|&l| l < x);
+        self.sum[i].saturating_add((self.rows() - self.below[i]).saturating_mul(x))
     }
 
     /// The bytes columns `a` to `b` hold over the records.
@@ -2069,6 +2145,11 @@ fn split_records(data: &[u8], layout: &Layout) -> Result<Vec<Rec>> {
         return Ok(out);
     }
     let eol = if !data.contains(&b'\n') && data.contains(&b'\r') { b'\r' } else { b'\n' };
+    // Sized exactly: a file of short lines has a record for every few
+    // bytes, and growing the list by doubling would hold up to three
+    // times its size at once.
+    let ends = data[first..].iter().filter(|&&c| c == eol).count();
+    out.reserve_exact(ends + usize::from(!data[first..].ends_with(&[eol])));
     let mut start = first;
     while start < data.len() {
         let nl = data[start..].iter().position(|&c| c == eol).map_or(data.len(), |p| start + p);
@@ -2724,5 +2805,35 @@ mod tests {
         assert_eq!(order((0.0, SYSTEM), (-1e300, 0)), Less);
         assert_eq!(order((0.0, SYSTEM), (0.0, 2)), Less);
         assert_eq!(order((3.0, 0), (3.0, 0)), Equal);
+    }
+
+    /// [`Lengths`] counts the bytes of a range of columns over records
+    /// as summing each record's share would, for long and short records.
+    #[test]
+    fn lengths_count_bytes() {
+        let mut seed = 7u64;
+        let mut next = |m: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % m
+        };
+        for _ in 0..200 {
+            let mut start = 0;
+            let recs: Vec<Rec> = (0..next(40))
+                .map(|i| {
+                    let len = if next(4) == 0 { 65530 + next(20) } else { next(30) };
+                    let r = Rec { start, end: start + len, number: i + 1 };
+                    start += len + 1;
+                    r
+                })
+                .collect();
+            let lens = Lengths::new(&recs);
+            assert_eq!(lens.rows(), recs.len());
+            for _ in 0..20 {
+                let a = 1 + next(65560);
+                let b = a + next(40);
+                let want: usize = recs.iter().map(|r| (r.end - r.start).min(b).saturating_sub(a - 1)).sum();
+                assert_eq!(lens.bytes(a, b), want, "{a}-{b}");
+            }
+        }
     }
 }
