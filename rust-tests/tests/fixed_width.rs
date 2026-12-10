@@ -1748,6 +1748,10 @@ fn a_commented_format_block_leaves_the_data_step_open() {
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
     // Each block is read in the step it interrupts, so a FORMAT in a
     // second block is not taken for part of the first's PROC step.
+    // A block that starts with a `* ... ;` comment or an empty statement
+    // is still read.
+    let g = read("/* * note; ; PROC FORMAT; VALUE f 1='one'; RUN; */ DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("1".into(), "one".into())]);
     let setup = "DATA; INPUT X 1; /* PROC FORMAT; VALUE f 1='one'; */ /* FORMAT X f.; */";
     let g = read(setup, "1\n", Recodes::Setup);
     assert_eq!(g.value_labels("X"), [("1".into(), "one".into())]);

@@ -919,11 +919,10 @@ fn commented_format(body: &str) -> Result<bool> {
     if !body.trim_end().ends_with(';') {
         return Ok(false);
     }
-    // A comment that starts with another word, as prose does, is not
-    // tokenized whole: a long one could otherwise not fit in memory.
-    let start = body.trim_start();
-    let word: &str = &start[..start.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(start.len())];
-    if !word.is_empty() && !word.eq_ignore_ascii_case("PROC") && !word.eq_ignore_ascii_case("FORMAT") {
+    // Only a comment whose first statement starts `PROC FORMAT` or
+    // `FORMAT` is tokenized whole: a long one of prose could otherwise
+    // not fit in memory.
+    if !format_start(body.as_bytes()) {
         return Ok(false);
     }
     let stmts = match plain_statements(body) {
@@ -956,6 +955,40 @@ fn commented_format(body: &str) -> Result<bool> {
         _ => false,
     };
     Ok(format)
+}
+
+/// Whether the first statement of `b`, as [`statements`] splits it
+/// (past empty statements and `* ... ;` comments), starts `PROC FORMAT`
+/// or `FORMAT`. Nothing is copied.
+fn format_start(b: &[u8]) -> bool {
+    let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let skip_space = |mut i: usize| {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let word = |i: usize| {
+        let end = if b.get(i).is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_') {
+            (i..b.len()).find(|&j| !word_char(b[j])).unwrap_or(b.len())
+        } else {
+            i
+        };
+        (&b[i..end], end)
+    };
+    let mut i = skip_space(0);
+    while let Some(&c) = b.get(i) {
+        match c {
+            b';' => i = skip_space(i + 1),
+            b'*' => i = skip_space((i..b.len()).find(|&j| b[j] == b';').map_or(b.len(), |j| j + 1)),
+            _ => break,
+        }
+    }
+    let (first, next) = word(i);
+    if first.eq_ignore_ascii_case(b"FORMAT") {
+        return true;
+    }
+    first.eq_ignore_ascii_case(b"PROC") && word(skip_space(next)).0.eq_ignore_ascii_case(b"FORMAT")
 }
 
 /// The token starting at `b[i]` and the index after it.

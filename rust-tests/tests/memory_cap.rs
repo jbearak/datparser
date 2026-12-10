@@ -109,6 +109,8 @@ fn a_warning_shows_a_long_quoted_token_without_copying_it() {
 fn a_long_comment_of_prose_is_a_comment_whatever_memory_there_is() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let note = "x; ".repeat(1 << 20);
-    let setup = format!("/* NOTE {note} */ DATA; INPUT X 1;");
-    assert!(parse_under(8 << 20, &[setup.as_bytes()], true).is_ok());
+    for head in ["NOTE", "(NOTE)", "* NOTE;", "; PROC SQL;"] {
+        let setup = format!("/* {head} {note} */ DATA; INPUT X 1;");
+        assert!(parse_under(8 << 20, &[setup.as_bytes()], true).is_ok(), "{head}");
+    }
 }
