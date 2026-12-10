@@ -100,14 +100,15 @@
 #' take far more work or memory than the files' sizes call for, as a
 #' crafted setup can make it:
 #' - when the columns selected, times the records kept, would take more
-#'   than eight steps for each byte of the data file (and at least
-#'   2^28). Each column of each record is a step, and each comparison
-#'   its `IF` statements make (a recode counts one), and so is each
-#'   comparison of record selection on each record. Every variable has a
-#'   value in every record, blank past the record's end, so a few
-#'   megabytes of empty lines read through thousands of variables would
-#'   otherwise fill memory. A setup whose variables each read their own
-#'   columns costs about one step for each byte;
+#'   than 32 units of work for each byte of the data file (and at least
+#'   2^28). A number counts 8, the bytes R stores it in; a string 32
+#'   and its width; each comparison its `IF` statements make one more (a
+#'   recode counts one); and each comparison of record selection counts
+#'   one on each record. Every variable has a value in every record,
+#'   blank past the record's end, so a few megabytes of empty lines read
+#'   through thousands of variables would otherwise fill memory. A setup
+#'   whose variables each read their own columns costs about eight for
+#'   each byte;
 #' - when the columns selected would carry more value labels than four
 #'   bytes for each byte of the setup (and at least 64 MiB), counting
 #'   each label's text and 16 bytes, once for each column that has it.

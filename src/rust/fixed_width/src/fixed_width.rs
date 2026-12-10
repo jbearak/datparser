@@ -108,17 +108,19 @@ pub struct FixedWidth<'d> {
 const SCAN_PARALLEL: usize = 1 << 20;
 
 /// The most work [`FixedWidth::read`] does for a data file of `bytes`
-/// bytes, counted as [`Program::cost`] counts it: eight for each byte,
-/// and at least 2^28. A record is at least one byte (its line end), and
-/// a variable at least one column of it, so a setup whose variables each
-/// read their own columns, as CDC's do, costs about one for each byte
-/// of data, plus a few for each recode. Without a bound, a data file of
-/// a few megabytes of empty lines read through a setup of many
-/// variables, or of conditions with long `OR` lists, would take
-/// gigabytes or minutes: every variable has a value in every record,
-/// blank past the record's end.
+/// bytes, counted as [`Program::costs`] counts it (about the bytes a
+/// value takes in memory, and one for each comparison): 32 for each
+/// byte, and at least 2^28. A record is at least one byte (its line
+/// end), and a variable at least one column of it, so a setup whose
+/// variables each read their own columns, as CDC's do, costs about eight
+/// for each byte of data, plus a little for each recode. Without a
+/// bound, a data file of a few megabytes of empty lines read through a
+/// setup of many variables, or of conditions with long `OR` lists, or
+/// of string variables over the same long columns, would take gigabytes
+/// or minutes: every variable has a value in every record, blank past
+/// the record's end.
 fn work_allowance(bytes: usize) -> usize {
-    (1usize << 28).max(bytes.saturating_mul(8))
+    (1usize << 28).max(bytes.saturating_mul(32))
 }
 
 /// The most value-label bytes, as [`label_cost`] counts them, that the
@@ -314,7 +316,9 @@ impl<'d> FixedWidth<'d> {
             return Err(too_much("selecting the records"));
         }
         let kept: Vec<Rec> = records.into_iter().filter(|r| program.keep(&data, r)).collect();
-        let row_cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(program.cost(k)));
+        let longest = kept.iter().map(|r| r.end - r.start).max().unwrap_or(0);
+        let costs = program.costs(longest);
+        let row_cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(costs[k]));
         if kept.len().saturating_mul(row_cost) > allowance {
             return Err(too_much(&format!("reading {} records of the columns asked for", kept.len())));
         }
@@ -941,8 +945,15 @@ impl Layout {
     /// Keep the assignments whose `keep` is true, and `made`'s counts in
     /// step with them.
     fn retain_assigns(&mut self, keep: &[bool]) {
+        // kept[i]: how many of the first `i` are kept.
+        let kept: Vec<usize> = std::iter::once(0)
+            .chain(keep.iter().scan(0, |n, &k| {
+                *n += k as usize;
+                Some(*n)
+            }))
+            .collect();
         for m in &mut self.made {
-            m.1 = keep[..m.1].iter().filter(|&&k| k).count();
+            m.1 = kept[m.1];
         }
         let mut keep = keep.iter();
         self.assigns.retain(|_| *keep.next().unwrap());
@@ -2169,20 +2180,28 @@ impl Program {
         Ok(Program { layout, steps })
     }
 
-    /// What reading variable `k` of one record costs: one, and the
-    /// comparisons of its statements (a recode counts one), and for a
-    /// variable made by `INPUT()`, those of the string it reads.
-    fn cost(&self, k: usize) -> usize {
-        let steps = self.steps[k].iter().fold(1usize, |sum, step| {
-            sum.saturating_add(match step {
-                Step::Set { cond, .. } => cond.size(),
-                Step::Recode(_) => 1,
+    /// Per variable, what reading it from one record costs, in records
+    /// at most `longest` bytes long: about the bytes its value takes (8
+    /// for a number, R's double; for a string, 32 and its text), and one
+    /// for each comparison its statements make (a recode counts one). A
+    /// variable made by `INPUT()` also costs what its string does.
+    fn costs(&self, longest: usize) -> Vec<usize> {
+        let vars = &self.layout.vars;
+        let own: Vec<usize> = (0..vars.len())
+            .map(|k| {
+                let width = vars[k].cols.map_or(0, |(a, b)| (b - a + 1).min(longest));
+                let cell = if vars[k].is_str { 32usize.saturating_add(width) } else { 8 };
+                self.steps[k].iter().fold(cell, |sum, step| {
+                    sum.saturating_add(match step {
+                        Step::Set { cond, value } => {
+                            cond.size().saturating_add(if let Const::Str(s) = value { s.len() } else { 0 })
+                        }
+                        Step::Recode(_) => 1,
+                    })
+                })
             })
-        });
-        match self.layout.vars[k].from {
-            Some((src, _)) => steps.saturating_add(self.cost(src)),
-            None => steps,
-        }
+            .collect();
+        (0..vars.len()).map(|k| vars[k].from.map_or(own[k], |(src, _)| own[k].saturating_add(own[src]))).collect()
     }
 
     /// Whether a record is kept: no `IF ... THEN DELETE` holds for it.
@@ -2290,8 +2309,9 @@ impl Program {
         let mut reserved: HashSet<String> = layout.format_names.clone();
         let mut by_content: HashMap<(String, Vec<LabelKey>), usize> = HashMap::new();
         let mut taken: HashSet<String> = HashSet::new();
-        // Per lower-case base name, the first suffix not yet tried.
-        let mut next_suffix: HashMap<String, usize> = HashMap::new();
+        // Per lower-case cut base name and width of suffix, the first
+        // suffix not yet tried.
+        let mut next_suffix: HashMap<(String, usize), usize> = HashMap::new();
         // The set of a format with a list of recoded codes: variables that
         // share both share a set, so it is made once.
         let mut memo: HashMap<SetKey, Option<usize>> = HashMap::new();
@@ -2333,20 +2353,29 @@ impl Program {
                         let name = if !taken.contains(&lower) && (original.is_some() || !reserved.contains(&lower)) {
                             base.clone()
                         } else {
-                            // Names below `next_suffix` were taken or
-                            // reserved, and still are.
-                            let mut i = next_suffix.get(&lower).copied().unwrap_or(2);
-                            let name = loop {
+                            // A name is the base cut to fit, `_`, and a
+                            // number. Per cut base and width of suffix, the
+                            // names below `next_suffix` were taken or
+                            // reserved, and still are, so they are not
+                            // tried again.
+                            let mut i = 2;
+                            loop {
                                 let suffix = format!("_{i}");
-                                let n = base.chars().take(32 - suffix.len()).collect::<String>() + &suffix;
-                                i += 1;
-                                let n_lower = n.to_ascii_lowercase();
-                                if !taken.contains(&n_lower) && !reserved.contains(&n_lower) {
-                                    break n;
+                                let prefix = base.chars().take(32 - suffix.len()).collect::<String>();
+                                let key = (prefix.to_ascii_lowercase(), suffix.len());
+                                match next_suffix.get(&key) {
+                                    Some(&next) if next > i => i = next,
+                                    _ => {
+                                        let n = prefix + &suffix;
+                                        let n_lower = n.to_ascii_lowercase();
+                                        i += 1;
+                                        next_suffix.insert(key, i);
+                                        if !taken.contains(&n_lower) && !reserved.contains(&n_lower) {
+                                            break n;
+                                        }
+                                    }
                                 }
-                            };
-                            next_suffix.insert(lower.clone(), i);
-                            name
+                            }
                         };
                         taken.insert(name.to_ascii_lowercase());
                         reserved.insert(name.to_ascii_lowercase());
@@ -2402,14 +2431,14 @@ fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)]) -> Vec<ValueLa
         if m == SYSTEM {
             continue;
         }
-        let text = texts.get(&code_key(x)).map_or_else(|| number_text(x), |t| t.to_string());
+        let text = || texts.get(&code_key(x)).map_or_else(|| number_text(x), |t| t.to_string());
         match moved.iter_mut().find(|e| e.0 == m) {
             Some(e) => {
                 if e.2.insert(code_key(x)) {
-                    e.1.push((x, text));
+                    e.1.push((x, text()));
                 }
             }
-            None => moved.push((m, vec![(x, text)], HashSet::from([code_key(x)]))),
+            None => moved.push((m, vec![(x, text())], HashSet::from([code_key(x)]))),
         }
     }
     let recoded_keys: HashSet<u64> = recoded.iter().map(|&(x, _)| code_key(x)).collect();

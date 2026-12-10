@@ -1426,6 +1426,12 @@ fn reads_that_would_take_too_long_are_refused() {
     let data = "\n".repeat(100_000);
     let (fw, _) = FixedWidth::read(parsed, data.as_bytes().into(), Recodes::Setup, Some(&[0, 1, 2])).unwrap();
     assert_eq!(fw.nrows(), 100_000);
+    // A string costs its text: 1,000 string variables over the same
+    // 1,000 columns of 1,000 records would copy a gigabyte.
+    let specs: Vec<String> = (1..=1000).map(|i| format!("S{i} $ 1-1000")).collect();
+    let line = format!("{}\n", "x".repeat(1000));
+    let e = err(&format!("DATA; INPUT {};", specs.join(" ")), &line.repeat(1000));
+    assert!(e.contains("would take more than 268435456 steps"), "{e}");
     // A condition's comparisons count, in record selection too.
     let ors: Vec<String> = (1..=3000).map(|i| format!("Y = {i}")).collect();
     let e = err(&format!("DATA; INPUT X 1 Y 2; IF {} THEN DELETE;", ors.join(" OR ")), &"1\n".repeat(100_000));

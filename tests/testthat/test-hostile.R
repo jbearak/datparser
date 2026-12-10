@@ -45,6 +45,9 @@ test_that("control characters from the setup reach messages escaped", {
   w <- attr(df, "warnings")
   expect_false(any(grepl("[\001-\037]", w)))
   expect_true(any(grepl("\\u{1b}[2J", w, fixed = TRUE)))
+  f <- hostile_files(c("DATA; INPUT A 1-2;", "FOO '\u061c\u202e';"), "11")
+  w <- attr(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]])), "warnings")
+  expect_true(any(grepl("\\u{61c}\\u{202e}", w, fixed = TRUE)))
 })
 
 test_that("columns that share value labels share one vector", {
