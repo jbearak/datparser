@@ -96,6 +96,8 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 positive whole number, or a data file whose size is not a whole
 number of \code{RECFM=F} records;
 \item has a data file whose records need more memory than there is;
+\item compares or assigns text with a character that Windows-1252 has
+not, when the data file is Windows-1252;
 \item has an \code{INPUT} column or an \code{LRECL} past 4,294,967,295;
 \item sets a number to text, or a string to a number;
 \item uses \code{INPUT()} on a numeric variable, or to make a variable \code{INPUT}
@@ -161,8 +163,7 @@ valid UTF-8, and as Windows-1252 otherwise. The text that conditions
 compare and assignments give is taken in the data file's encoding, so
 \verb{IF S = 'é' ...} matches a field holding \code{é} either way. In a
 Windows-1252 data file, text with a character Windows-1252 has not,
-such as a Chinese character, matches no field and comes out changed where it is
-assigned, with a warning.
+such as a Chinese character, is an error.
 }
 
 \seealso{

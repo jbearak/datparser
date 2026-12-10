@@ -148,9 +148,10 @@ test_that("the setup's text is compared and assigned in a Windows-1252 data file
   # text follows it.
   f <- hostile_files(utf8("DATA; INPUT K 1 S $ 2;\nIF K = 1 THEN S = '\u00e9';"), as.raw(c(0x31, 0x20, 0x0a, 0x32, 0xff)))
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$S, c("\u00e9", "\u00ff"))
-  # Text Windows-1252 has no byte for is warned about.
-  f <- hostile_files(utf8("DATA; INPUT S $ 1;\nIF S = '\u4e2d' THEN S = 'x';"), as.raw(c(0xe9)))
-  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "1 texts .* Windows-1252")
+  # Text Windows-1252 has no byte for is an error: its UTF-8 bytes would
+  # match a field of three other characters.
+  f <- hostile_files(utf8("DATA; INPUT S $ 1-3 X 4;\nIF S = '\u4e2d' THEN X = 9;"), as.raw(c(0xe4, 0xb8, 0xad, 0x31, 0x0a, 0xe9)))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "has a character that Windows-1252")
 })
 
 test_that("a character cut by a field's columns is warned about", {
@@ -183,4 +184,9 @@ test_that("factors keep apart values that print alike with 15 digits", {
   x <- read_fixed_width(f[["data"]], f[["setup"]], factors = TRUE)$X
   expect_identical(as.integer(x), 2:3)
   expect_identical(levels(x), c("zero", "1.0000000000000011", "1.000000000000002"))
+  # Printing only the two alike with 17 digits made the second as the
+  # third prints.
+  f <- hostile_files("PROC FORMAT; VALUE f 0 = 'zero'; DATA; INPUT X 1-19; FORMAT X f.;", c("2000000000000000", "2000000000000005", "2000000000000005.25"))
+  x <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]], factors = TRUE))$X
+  expect_identical(as.integer(x), 2:4)
 })

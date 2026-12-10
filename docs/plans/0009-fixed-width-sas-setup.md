@@ -95,7 +95,8 @@ windows-1252 otherwise (all nine files are ASCII), so there is no
 encoding option; a UTF-8 character cut by a column boundary becomes
 U+FFFD, with a warning. For a windows-1252 data file, the setup's text
 in conditions and assignments is encoded as windows-1252 before the
-read, since fields are compared byte by byte. String columns are decoded into owned text before writing (one
+read, since fields are compared byte by byte; text windows-1252 cannot
+hold is an error. String columns are decoded into owned text before writing (one
 string variable in the nine files).
 
 ### Parsing the setup file

@@ -83,6 +83,8 @@
 #'   positive whole number, or a data file whose size is not a whole
 #'   number of `RECFM=F` records;
 #' - has a data file whose records need more memory than there is;
+#' - compares or assigns text with a character that Windows-1252 has
+#'   not, when the data file is Windows-1252;
 #' - has an `INPUT` column or an `LRECL` past 4,294,967,295;
 #' - sets a number to text, or a string to a number;
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`
@@ -143,8 +145,7 @@
 #' compare and assignments give is taken in the data file's encoding, so
 #' `IF S = 'é' ...` matches a field holding `é` either way. In a
 #' Windows-1252 data file, text with a character Windows-1252 has not,
-#' such as a Chinese character, matches no field and comes out changed where it is
-#' assigned, with a warning.
+#' such as a Chinese character, is an error.
 #'
 #' @seealso [read_fixed_width()], [datparser_missing], [datparser_conditions]
 #' @name datparser_setup
@@ -299,8 +300,6 @@ NULL
 #'   many and the first record;
 #' - string fields of a UTF-8 data file whose columns cut a character,
 #'   which shows as `U+FFFD`, with how many and the first record;
-#' - text in the setup's conditions or assignments that a Windows-1252
-#'   data file cannot hold;
 #' - an `INPUT` column past `LRECL`, which is always blank;
 #' - records shorter than the last column `INPUT` reads (or than
 #'   `LRECL`, if that is smaller), which often
@@ -312,8 +311,7 @@ NULL
 #'   an `INPUT` that SAS would read from the next record.
 #'
 #' The messages about the data (fields that are not numbers, hold a NUL
-#' or have a character cut, text the data's encoding cannot hold, short
-#' records, no record kept) come first, then the value labels
+#' or have a character cut, short records, no record kept) come first, then the value labels
 #' with stray quotes, then the rest, in the warning and in the
 #' attribute alike, so that a setup with many warnings cannot hide what
 #' the data hold. After 1,000 warnings, one message says there are more.

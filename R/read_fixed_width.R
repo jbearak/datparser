@@ -94,8 +94,8 @@
 #'   a factor whose levels are, in order of value, the labelled codes and
 #'   the unlabelled values read; codes with the same text share a level,
 #'   and every missing value is `NA`. Unlabelled values are shown as
-#'   `as.character()` shows them, or with 17 digits where two distinct
-#'   values would otherwise show alike (`haven::as_factor()` would merge
+#'   `as.character()` shows them, or all with 17 digits where two
+#'   distinct values would otherwise show alike (`haven::as_factor()` would merge
 #'   them into one level).
 #'
 #'   Statements the reader does not run (other data-step code, ranges in
@@ -214,8 +214,9 @@ select_columns <- function(select, names) {
 # value, labelled codes by their text and other values by
 # as.character() (of the integer when every value and code is a whole
 # number); repeated label texts are one level. as.character() keeps 15
-# digits, so distinct values that it prints alike are printed with 17,
-# which tell every double apart (haven's as_factor() would merge them).
+# digits, so when it prints two distinct values alike, every value is
+# printed with 17, which tell every double apart (haven's as_factor()
+# would merge them).
 # Missing values, labelled or not, are NA.
 labelled_factor <- function(x) {
   labels <- attr(x, "labels", exact = TRUE)
@@ -223,8 +224,7 @@ labelled_factor <- function(x) {
   values <- sort(unique(c(unname(labels), as.double(unique(x[!is.na(x)])))))
   integer <- is.integer(x) || (all(values == trunc(values)) && all(abs(values) <= .Machine$integer.max))
   text <- if (integer) as.character(as.integer(values)) else as.character(values)
-  alike <- text %in% text[duplicated(text)]
-  text[alike] <- sprintf("%.17g", values[alike])
+  if (anyDuplicated(text)) text <- sprintf("%.17g", values)
   text[match(labels, values)] <- names(labels)
   levels <- unique(text)
   out <- match(text, levels)[match(x, values)]

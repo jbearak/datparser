@@ -5,7 +5,7 @@
 * In a Windows-1252 data file, the setup's text in conditions and
   assignments is taken as Windows-1252: `IF S = 'é'` matched no field,
   and an assigned `'é'` came out as `Ã©`. Text that Windows-1252 cannot
-  hold is warned about.
+  hold is an error there.
 * `RUN = ...`, `QUIT = ...`, `DATA = ...`, `PROC = ...`, `INFILE = ...`,
   `IF = ...`, `INPUT = ...`, `FORMAT = ...` and `LABEL = ...` assign a
   variable of that name; the first six were taken for the statement and
@@ -63,7 +63,8 @@
   millions of empty lines or one-byte `RECFM=F` records, is an error
   rather than an abort that takes R down.
 * A setup or data path that is swapped for a pipe after it is checked
-  no longer blocks R while opening it (on Linux, macOS and FreeBSD).
+  no longer blocks R while opening it (on macOS, FreeBSD, and Linux on
+  x86, x86-64, ARM, ARM64 and RISC-V 64).
 
 * Crafted files can no longer hang R or fill its memory:
   `read_fixed_width()` refuses a data or setup path that is not a

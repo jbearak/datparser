@@ -39,8 +39,6 @@ and the first record;
 many and the first record;
 \item string fields of a UTF-8 data file whose columns cut a character,
 which shows as \code{U+FFFD}, with how many and the first record;
-\item text in the setup's conditions or assignments that a Windows-1252
-data file cannot hold;
 \item an \code{INPUT} column past \code{LRECL}, which is always blank;
 \item records shorter than the last column \code{INPUT} reads (or than
 \code{LRECL}, if that is smaller), which often
@@ -53,8 +51,7 @@ an \code{INPUT} that SAS would read from the next record.
 }
 
 The messages about the data (fields that are not numbers, hold a NUL
-or have a character cut, text the data's encoding cannot hold, short
-records, no record kept) come first, then the value labels
+or have a character cut, short records, no record kept) come first, then the value labels
 with stray quotes, then the rest, in the warning and in the
 attribute alike, so that a setup with many warnings cannot hide what
 the data hold. After 1,000 warnings, one message says there are more.

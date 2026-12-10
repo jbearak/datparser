@@ -80,8 +80,6 @@ pub enum WarningKind {
     NulInString,
     /// String fields of a UTF-8 data file whose columns cut a character.
     CutCharacter,
-    /// Text in the setup that the data file's encoding cannot hold.
-    TextEncoding,
 }
 
 /// Something the reader did that the caller should know about.
@@ -339,7 +337,7 @@ impl<'d> FixedWidth<'d> {
         let records = split_records(&data, &layout)?;
         let utf8 = std::str::from_utf8(&data).is_ok();
         if !utf8 {
-            layout.encode_text(&mut data_warnings);
+            layout.encode_text()?;
         }
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
@@ -956,13 +954,19 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
 
 impl Const {
     /// Text as Windows-1252, as [`Layout::encode_text`] encodes it.
-    fn encode_text(&mut self, failed: &mut usize) {
+    fn encode_text(&mut self) -> Result<()> {
         if let Const::Str(s) = self {
-            match std::str::from_utf8(s).ok().and_then(to_windows_1252) {
-                Some(t) => *s = t,
-                None => *failed += 1,
-            }
+            // Text is UTF-8 until it is encoded, and is encoded once.
+            let text = String::from_utf8_lossy(s);
+            *s = to_windows_1252(&text).ok_or_else(|| {
+                let shown: String = text.chars().take(40).collect();
+                Error::invalid(format!(
+                    "the setup's text '{shown}' has a character that Windows-1252, the data file's encoding, has not: \
+                     no field could hold it"
+                ))
+            })?;
         }
+        Ok(())
     }
 }
 
@@ -1016,10 +1020,10 @@ impl Cond {
     }
 
     /// Each text compared, as [`Layout::encode_text`] encodes it.
-    fn encode_text(&mut self, failed: &mut usize) {
+    fn encode_text(&mut self) -> Result<()> {
         match self {
-            Cond::Cmp { value, .. } => value.encode_text(failed),
-            Cond::And(cs) | Cond::Or(cs) => cs.iter_mut().for_each(|c| c.encode_text(failed)),
+            Cond::Cmp { value, .. } => value.encode_text(),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter_mut().try_for_each(Cond::encode_text),
         }
     }
 
@@ -1082,27 +1086,17 @@ impl Layout {
     /// The texts the setup compares and assigns, encoded as Windows-1252
     /// for a data file that is not UTF-8: its fields are compared byte
     /// by byte, and read as Windows-1252. A text with a character that
-    /// Windows-1252 has not stays UTF-8, with a warning: it matches no
-    /// field of the same characters.
-    fn encode_text(&mut self, warnings: &mut Vec<FixedWidthWarning>) {
-        let mut failed = 0;
+    /// Windows-1252 has not is an error: as any bytes, it could match
+    /// a field of other characters.
+    fn encode_text(&mut self) -> Result<()> {
         for c in &mut self.deletes {
-            c.encode_text(&mut failed);
+            c.encode_text()?;
         }
         for a in &mut self.assigns {
-            a.cond.encode_text(&mut failed);
-            a.value.encode_text(&mut failed);
+            a.cond.encode_text()?;
+            a.value.encode_text()?;
         }
-        if failed > 0 {
-            warn(
-                warnings,
-                WarningKind::TextEncoding,
-                format!(
-                    "{failed} texts in the setup's conditions and assignments have characters that Windows-1252, the data file's encoding, \
-                     has not; they match no field, and come out changed where assigned"
-                ),
-            );
-        }
+        Ok(())
     }
 
     fn find(&self, name: &str) -> Option<usize> {
