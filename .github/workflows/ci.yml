@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
 
+# The token reads the repository only; a job that publishes asks for more.
+permissions:
+  contents: read
+
 jobs:
   rust:
     runs-on: ubuntu-latest

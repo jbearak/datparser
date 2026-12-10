@@ -56,12 +56,37 @@ unsafe fn c_str(p: *const c_char) -> String {
 }
 
 /// A message as R shows it: control characters (which could move a
-/// terminal's cursor or set its title, from text in a crafted setup) and
-/// the characters that reorder text on screen written as `\u{..}`.
+/// terminal's cursor or set its title, from text in a crafted setup),
+/// the characters that reorder text on screen, and those that show as
+/// nothing or as a line break (zero-width spaces and joiners, the line
+/// and paragraph separators, tag characters), written as `\u{..}`.
 fn plain(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     for c in msg.chars() {
-        if c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{ad}'
+                    | '\u{34f}'
+                    | '\u{61c}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{17b4}'
+                    | '\u{17b5}'
+                    | '\u{180b}'..='\u{180f}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{3164}'
+                    | '\u{fe00}'..='\u{fe0f}'
+                    | '\u{feff}'
+                    | '\u{ffa0}'
+                    | '\u{fff0}'..='\u{fffb}'
+                    | '\u{1bca0}'..='\u{1bca3}'
+                    | '\u{1d173}'..='\u{1d17a}'
+                    | '\u{e0000}'..='\u{e0fff}'
+            )
+        {
             out.push_str(&format!("\\u{{{:x}}}", c as u32));
         } else {
             out.push(c);
@@ -120,7 +145,11 @@ fn read_file(p: &str) -> Result<Vec<u8>, String> {
     if !meta.is_file() {
         return Err(format!("{p}: not a regular file"));
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    // Reserved fallibly: a file larger than memory is an error in R,
+    // rather than an abort that takes R down with it.
+    let mut bytes = Vec::new();
+    let size = usize::try_from(meta.len()).map_err(|_| format!("{p}: too large to read"))?;
+    bytes.try_reserve_exact(size).map_err(|_| format!("{p}: its {size} bytes do not fit in memory"))?;
     f.read_to_end(&mut bytes).map_err(err)?;
     Ok(bytes)
 }

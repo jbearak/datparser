@@ -110,3 +110,25 @@ test_that("a name longer than 32 characters is refused", {
   f <- hostile_files(paste0("DATA; INPUT ", strrep("A", 33), " 1;"), "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "longer than 32 characters")
 })
+
+test_that("warnings about the data are shown ahead of a setup's many warnings", {
+  # 1,500 skipped statements used to fill the warnings, so the one saying
+  # a field is not a number was dropped.
+  f <- hostile_files(c("DATA; INPUT A 1-2;", rep("junk;", 1500)), c("1x", "22"))
+  w <- tryCatch(read_fixed_width(f[["data"]], f[["setup"]]), warning = identity)
+  expect_match(conditionMessage(w), "read with warnings:\n\\* A: 1 values are not numbers")
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_length(attr(df, "warnings"), 1001)
+})
+
+test_that("a predicate in col_select is an error, not a test of positions", {
+  # where(is.character) saw the columns' positions, so it chose nothing.
+  f <- hostile_files("DATA; INPUT N 1 S $ 2;", "1a")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]], col_select = tidyselect::where(is.character)), "predicate")
+})
+
+test_that("characters that hide or break a line are escaped in messages", {
+  f <- hostile_files("DATA; INPUT A 1;\nFOO 'x y​z\U000E0041';", "1")
+  w <- tryCatch(read_fixed_width(f[["data"]], f[["setup"]]), warning = identity)
+  expect_match(conditionMessage(w), "x\\u{2028}y\\u{200b}z\\u{e0041}", fixed = TRUE)
+})

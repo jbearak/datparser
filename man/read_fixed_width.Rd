@@ -43,7 +43,9 @@ back in the order selected. The reader scans only these columns
 values that are not numbers only in them; the setup's own warnings
 and the check for short records still cover every column. A name the
 setup does not define is an error, unless it is given through
-\code{tidyselect::any_of()}. Columns keep the setup's names. Naming them
+\code{tidyselect::any_of()}. Predicates such as \code{tidyselect::where()}
+are an error: columns are chosen before their values are read.
+Columns keep the setup's names. Naming them
 in \code{col_select}, as in \code{c(new = B)}, does not rename them.}
 
 \item{skip}{The number of rows to leave out at the start, counted

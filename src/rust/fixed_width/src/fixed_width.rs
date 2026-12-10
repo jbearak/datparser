@@ -824,8 +824,18 @@ fn commented_format(body: &str) -> bool {
             !values.is_empty() && values.iter().all(|s| s.toks[0].is_word("VALUE"))
         }
         [format] if format.toks[0].is_word("FORMAT") => {
-            let mut any = false;
-            format_pairs(format, |_, _| any = true).is_ok() && any
+            // Every name is given a format, and one a format of the
+            // setup's: prose such as `FORMAT X f. is an example;` leaves
+            // names without one.
+            let (mut any, mut bare) = (false, false);
+            format_pairs(format, |_, f| match f {
+                Pair::Value(_) => any = true,
+                Pair::Other => {}
+                Pair::None => bare = true,
+            })
+            .is_ok()
+                && any
+                && !bare
         }
         _ => false,
     }
@@ -1068,8 +1078,11 @@ fn parse_setup(
     let mut step_input = false;
     // The previous statement was `IF ... THEN DELETE`, so `ELSE` may follow.
     let mut after_delete = false;
+    // This DATA step's last INPUT ends with `@`, holding its record.
+    let mut held = false;
     let mut labels: Vec<(Loc, String, String)> = Vec::new();
-    let mut formats: Vec<(Loc, String, String)> = Vec::new();
+    let mut label_statements: Vec<&Statement> = Vec::new();
+    let mut formats: Vec<(Loc, String, Option<String>)> = Vec::new();
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
@@ -1091,7 +1104,8 @@ fn parse_setup(
         };
         let was_after_delete = std::mem::take(&mut after_delete);
         match head.as_str() {
-            "LIBNAME" | "OPTIONS" | "TITLE" | "FILENAME" => continue,
+            // `TITLE = ...` assigns a variable named TITLE.
+            "LIBNAME" | "OPTIONS" | "TITLE" | "FILENAME" if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) => continue,
             // A number's LENGTH sets only how many bytes SAS stores it in.
             // A string's (`LENGTH s $ 5`) can cut what INPUT reads, so it
             // is skipped with a warning below. `LENGTH = ...` assigns a
@@ -1113,6 +1127,11 @@ fn parse_setup(
                 continue;
             }
             "DATA" => {
+                // Data set options, such as `DATA x(KEEP=A);`, would
+                // change the columns; they are not read.
+                if st.toks.iter().any(|t| t.is_sym("(")) {
+                    warn(warnings, WarningKind::SkippedStatement, format!("{}: the data set options of DATA are ignored", st.loc));
+                }
                 in_format = false;
                 in_other_proc = false;
                 in_data = true;
@@ -1132,17 +1151,28 @@ fn parse_setup(
             continue;
         }
         match head.as_str() {
-            "INFILE" => parse_infile(st, &mut layout)?,
+            "INFILE" => parse_infile(st, &mut layout, warnings)?,
             "INPUT" => {
+                if step_input && !held {
+                    warn(
+                        warnings,
+                        WarningKind::SkippedStatement,
+                        format!("{}: this INPUT reads the same record as the one before, which has no trailing @; SAS would read the next record", st.loc),
+                    );
+                }
+                held = st.toks.last().is_some_and(|t| t.is_sym("@"));
                 parse_input(st, &st.toks[1..], &mut layout, &mut duplicates, &mut seen)?;
                 saw_input = true;
                 step_input = true;
             }
             "ELSE" if was_after_delete && st.toks.get(1).is_some_and(|t| t.is_word("INPUT")) => {
+                held = st.toks.last().is_some_and(|t| t.is_sym("@"));
                 parse_input(st, &st.toks[2..], &mut layout, &mut duplicates, &mut seen)?;
                 step_input = true;
             }
-            "LABEL" => parse_label(st, st.src(texts), &layout, &mut labels)?,
+            // Read once every INPUT is: telling a label with stray quotes
+            // from labels without `=` takes the variables' names.
+            "LABEL" => label_statements.push(st),
             "FORMAT" => parse_format(st, &mut formats)?,
             "IF" if saw_input => match parse_if(st, &mut layout, warnings)? {
                 IfKind::Delete => after_delete = true,
@@ -1165,20 +1195,47 @@ fn parse_setup(
         );
     }
     overlaps(&layout, warnings);
+    for st in label_statements {
+        parse_label(st, st.src(texts), &layout, &mut labels)?;
+    }
     for (loc, name, text) in labels {
         match layout.find(&name) {
             Some(k) => layout.vars[k].label = text,
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: LABEL names {name}, which INPUT does not define")),
         }
     }
+    // The last FORMAT to name a variable decides its labels, as in SAS.
     for (loc, name, fmt) in formats {
         match layout.find(&name) {
-            Some(k) => layout.vars[k].format = Some(fmt),
+            Some(k) => layout.vars[k].format = fmt,
+            // A name that loses a format it never had loses nothing.
+            None if fmt.is_none() => {}
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: FORMAT names {name}, which INPUT does not define")),
         }
     }
+    nul_in_labels(&layout, warnings);
     admit_commented(&mut layout)?;
     Ok(layout)
+}
+
+/// Warn about each label that holds a NUL byte: R's strings end there,
+/// so the label would come out cut short without a word.
+fn nul_in_labels(layout: &Layout, warnings: &mut Vec<FixedWidthWarning>) {
+    let nul = |t: &str| t.contains('\0');
+    for v in layout.vars.iter().filter(|v| nul(&v.label)) {
+        warn(warnings, WarningKind::NulInString, format!("LABEL {}: its label holds a NUL byte, where R's strings end", v.name));
+    }
+    // Only the formats a variable uses.
+    let used: HashSet<&str> = layout.vars.iter().filter_map(|v| v.format.as_deref()).collect();
+    let mut formats: Vec<&(String, Vec<ValueLabel>)> =
+        layout.formats.iter().filter(|(k, _)| used.contains(k.as_str())).map(|(_, f)| f).collect();
+    formats.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, labels) in formats {
+        for l in labels.iter().filter(|l| nul(&l.text)) {
+            let code = if l.missing == 0 { number_text(l.value) } else { missing::name(l.missing).unwrap_or_default() };
+            warn(warnings, WarningKind::NulInString, format!("VALUE {name}: the label of {code} holds a NUL byte, where R's strings end"));
+        }
+    }
 }
 
 /// Warn about each pair of variables whose last `INPUT` columns overlap
@@ -1501,9 +1558,15 @@ fn integer_key(n: &str, negative: bool) -> Option<ValueLabel> {
         .then(|| ValueLabel { value: v, missing: NOT_MISSING, text: String::new() })
 }
 
-fn parse_infile(st: &Statement, layout: &mut Layout) -> Result<()> {
+fn parse_infile(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
     let t = &st.toks;
     for i in 1..t.len() {
+        // Options that change which records, or which bytes of them,
+        // hold the values: the reader reads every line by column.
+        let changes = ["FIRSTOBS", "OBS", "DLM", "DLMSTR", "DELIMITER", "DSD"];
+        if let Some(opt) = changes.iter().find(|o| t[i].is_word(o)) {
+            warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's {opt} is ignored; every record is read, by column", st.loc));
+        }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             match t.get(i + 2) {
                 Some(Tok::Num(n)) => {
@@ -1681,14 +1744,34 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 
 /// `FORMAT names fmt. names fmt. ...`. Formats are kept by lower-case
 /// name; ones no `VALUE` defines are ignored later.
-fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
-    format_pairs(st, |n, f| out.push((st.loc, n.to_string(), f.to_ascii_lowercase())))
+/// `FORMAT`'s pairs: each name with its format's name in lower case, or
+/// `None` when it is given a SAS format or none, which takes away the
+/// value labels an earlier `FORMAT` gave it.
+fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, Option<String>)>) -> Result<()> {
+    format_pairs(st, |n, f| {
+        let f = match f {
+            Pair::Value(f) => Some(f.to_ascii_lowercase()),
+            Pair::Other | Pair::None => None,
+        };
+        out.push((st.loc, n.to_string(), f))
+    })
+}
+
+/// What `FORMAT` gives a name.
+enum Pair<'t> {
+    /// A format that may be the setup's own, by name: `f.`.
+    Value(&'t str),
+    /// A SAS format, such as `8.2`, or a character format (`$f.`), which
+    /// carries no value labels here.
+    Other,
+    /// No format: the name is the last in the statement.
+    None,
 }
 
 /// `FORMAT`'s pairs of a variable and the format it is given, each to
 /// `each`, copying nothing: a comment is classified by this before its
 /// names' lengths are checked.
-fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, &'t str)) -> Result<()> {
+fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) -> Result<()> {
     let t = &st.toks;
     let mut names: Vec<&str> = Vec::new();
     let mut i = 1;
@@ -1696,18 +1779,21 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, &'t str)) -
         match (&t[i], t.get(i + 1)) {
             (Tok::Word(f), Some(Tok::Missing(SYSTEM))) => {
                 for n in names.drain(..) {
-                    each(n, f);
+                    each(n, Pair::Value(f));
                 }
                 i += 2;
             }
             (Tok::Sym(s), Some(Tok::Word(_))) if s == "$" => {
-                // A character format: no labels.
-                names.clear();
+                for n in names.drain(..) {
+                    each(n, Pair::Other);
+                }
                 i += 3;
             }
             (Tok::Num(_), _) => {
                 // A SAS format such as 8.2 or 5.
-                names.clear();
+                for n in names.drain(..) {
+                    each(n, Pair::Other);
+                }
                 i += 1 + t.get(i + 1).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
             (Tok::Word(n), _) => {
@@ -1716,6 +1802,9 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, &'t str)) -
             }
             (other, _) => return Err(st.error(&format!("FORMAT: unexpected {}", other.show()))),
         }
+    }
+    for n in names {
+        each(n, Pair::None);
     }
     Ok(())
 }
@@ -1771,11 +1860,15 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     Ok(IfKind::Assign)
 }
 
+/// A constant in a condition or an assignment. A number too large for a
+/// double, such as `1e400`, is none, as a data field holding it is not a
+/// number.
 fn constant(t: &[Tok]) -> Option<Const> {
+    let num = |n: &str| n.parse::<f64>().ok().filter(|v| v.is_finite());
     match t {
-        [Tok::Num(n)] => n.parse().ok().map(Const::Num),
-        [Tok::Sym(m), Tok::Num(n)] if m == "-" => n.parse::<f64>().ok().map(|v| Const::Num(-v)),
-        [Tok::Sym(m), Tok::Num(n)] if m == "+" => n.parse().ok().map(Const::Num),
+        [Tok::Num(n)] => num(n).map(Const::Num),
+        [Tok::Sym(m), Tok::Num(n)] if m == "-" => num(n).map(|v| Const::Num(-v)),
+        [Tok::Sym(m), Tok::Num(n)] if m == "+" => num(n).map(Const::Num),
         [Tok::Missing(c)] => Some(Const::Missing(*c)),
         [Tok::Str(s)] => Some(Const::Str(s.clone())),
         _ => None,
@@ -1900,7 +1993,9 @@ impl<'a> CondParser<'a> {
         // A field is compared without its trailing blanks, and so is the
         // text it is compared with: cut them once, not on every record.
         if let Const::Str(s) = &mut value {
-            s.truncate(s.trim_end().len());
+            // ASCII blanks only, as a field's are: a no-break space or
+            // other Unicode blank in the text is compared like any byte.
+            s.truncate(s.trim_ascii_end().len());
         }
         Ok(value)
     }
@@ -2215,13 +2310,16 @@ enum Step {
 /// also kept sorted, to find a value in it without reading it all.
 struct Recode {
     codes: Vec<(f64, u8)>,
+    /// The setup recodes to `.`, and `codes` hold the letters
+    /// `recodes = "tagged"` gives instead: later statements see `.`.
+    tagged: bool,
     /// By [`code_key`]'s value, the first of each code; empty for a
     /// short list.
     sorted: Vec<(f64, u8)>,
 }
 
 impl Recode {
-    fn new(codes: Vec<(f64, u8)>) -> Self {
+    fn new(codes: Vec<(f64, u8)>, tagged: bool) -> Self {
         let mut sorted = Vec::new();
         if codes.len() > 8 {
             sorted = codes.iter().map(|&(x, m)| (x + 0.0, m)).collect();
@@ -2229,7 +2327,7 @@ impl Recode {
             sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
             sorted.dedup_by(|b, a| a.0.total_cmp(&b.0).is_eq());
         }
-        Recode { codes, sorted }
+        Recode { codes, tagged, sorted }
     }
 
     /// The missing code `v` becomes, if it is one of the codes.
@@ -2337,8 +2435,9 @@ impl Program {
                 (Some(_), Recodes::None) => continue,
                 (Some(c), Recodes::Tagged) if c == SYSTEM => Step::Recode(Recode::new(
                     codes.iter().map(|&x| (x, letters[a.target].iter().find(|l| l.0 == x).map_or(SYSTEM, |l| l.1))).collect(),
+                    true,
                 )),
-                (Some(c), _) => Step::Recode(Recode::new(codes.iter().map(|&x| (x, c)).collect())),
+                (Some(c), _) => Step::Recode(Recode::new(codes.iter().map(|&x| (x, c)).collect(), false)),
                 (None, _) => Step::Set { cond: a.cond.clone(), value: a.value.clone() },
             };
             steps[a.target].push(step);
@@ -2455,27 +2554,40 @@ impl Program {
     fn number(&self, data: &[u8], rec: &Rec, k: usize) -> (f64, u8, bool) {
         let (base, bad) = self.base(data, rec, k);
         let Val::Num(mut v, mut c) = base else { return (0.0, SYSTEM, false) };
+        // The letter a tagged recode gave, while the value is still the
+        // `.` the setup wrote: statements compare `.`, as they would
+        // read with recodes = "setup", and the letter is what comes out.
+        let mut tag = None;
         for step in &self.steps[k] {
             match step {
                 Step::Set { cond, value } => {
                     if self.test(data, rec, cond, Some((k, Val::Num(v, c)))) {
+                        let was = c;
                         (v, c) = match value {
                             Const::Num(x) => (*x, NOT_MISSING),
                             Const::Missing(m) => (0.0, *m),
                             Const::Str(_) => (v, c),
                         };
+                        // Setting `.` to `.` changes nothing, letter included.
+                        if !(was == SYSTEM && c == SYSTEM) {
+                            tag = None;
+                        }
                     }
                 }
                 Step::Recode(recode) => {
                     if c == NOT_MISSING {
                         if let Some(m) = recode.find(v) {
-                            (v, c) = (0.0, m);
+                            if recode.tagged {
+                                (v, c, tag) = (0.0, SYSTEM, Some(m));
+                            } else {
+                                (v, c) = (0.0, m);
+                            }
                         }
                     }
                 }
             }
         }
-        (v, c, bad)
+        (v, tag.unwrap_or(c), bad)
     }
 
     /// Whether `cond` holds; `current` is the target's value so far.
@@ -2680,7 +2792,8 @@ impl LabelKey {
 }
 
 fn number_text(x: f64) -> String {
-    if x.fract() == 0.0 {
+    // Past 2^63 the cast would saturate; such a number prints whole anyway.
+    if x.fract() == 0.0 && x.abs() < 9.2e18 {
         format!("{}", x as i64)
     } else {
         format!("{x}")

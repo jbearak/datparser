@@ -25,8 +25,7 @@ commented recodes skipped under \code{include_commented_recodes = TRUE};
 \item value labels skipped, such as ranges or \code{OTHER} in \code{VALUE};
 \item a value label with stray quotes, such as \verb{2 = ""DAY AFTER" PILL"},
 read from its first quote to the last on its line when the rest of
-that line has no \code{=} and ends with a quoted string (these come first
-in the warning);
+that line has no \code{=} and ends with a quoted string;
 \item \code{LABEL}, \code{FORMAT} or \code{IF} naming a variable no \code{INPUT} defines;
 \item \code{INPUT} reading a name twice (it keeps the first position and the
 last columns' values);
@@ -41,12 +40,20 @@ many and the first record;
 \item records shorter than the last column \code{INPUT} reads (or than
 \code{LRECL}, if that is smaller), which often
 means the data file is not the one the setup describes;
-\item no record kept.
+\item no record kept;
+\item a variable or value label holding a NUL byte, which R's strings end
+at;
+\item \code{DATA} data set options and \code{INFILE} options that are ignored, and
+an \code{INPUT} that SAS would read from the next record.
 }
 
-After 1,000 warnings, one message says there are more.
+The messages about the data (fields that are not numbers or hold a
+NUL, short records, no record kept) come first, then the value labels
+with stray quotes, then the rest, in the warning and in the
+attribute alike, so that a setup with many warnings cannot hide what
+the data hold. After 1,000 warnings, one message says there are more.
 
-The last four look at every record the setup keeps, not only the
+The messages about the data look at every record the setup keeps, not only the
 rows \code{skip} and \code{n_max} return. The counts of fields that are not
 numbers or hold a NUL cover only the columns \code{col_select} picks; the check for
 short records and the setup's own messages cover the whole setup.

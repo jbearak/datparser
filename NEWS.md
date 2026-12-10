@@ -2,6 +2,36 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* With `recodes = "tagged"`, a code recoded to `.` is still `.` to the
+  statements after it, as with `recodes = "setup"`: `IF X = . THEN X = 5`
+  missed values the recode had tagged, so the two modes gave different
+  numbers.
+* The last `FORMAT` to name a variable decides its value labels: a later
+  SAS format, or `FORMAT X;`, takes away the labels an earlier one gave.
+* A `LABEL` statement before `INPUT` is read once the names are known, so
+  `LABEL A 'First' B 'Second';` is two labels, not one with stray quotes.
+* `TITLE = ...`, `OPTIONS = ...` and the like assign a variable of that
+  name, rather than being skipped.
+* Text compared in a condition loses only ASCII blanks at its end, as a
+  field does; a no-break space at its end is kept.
+* A number too large for a double, such as `1e400`, is not a constant;
+  the statement is skipped with a warning rather than setting `Inf`.
+* A code past 2^63 recoded to a letter is labelled with its own digits,
+  not 9223372036854775807.
+* A block comment such as `/* FORMAT X f. is only an example; */` stays
+  a comment: a commented `FORMAT` is read only when every name in it
+  gets a format.
+* `col_select` refuses predicates such as `where(is.character)`, which
+  were tested on column positions and picked the wrong columns.
+* The warnings list what the data hold (fields that are not numbers,
+  short records) first, then value labels with stray quotes, then the
+  rest; a setup with over 1,000 warnings of its own hid them.
+* New warnings: for `DATA` data set options and the `INFILE` options
+  `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD`, which are
+  ignored; for an `INPUT` after one with no trailing `@`, which SAS
+  would read from the next record; and for a label holding a NUL byte,
+  which R cuts short.
+
 * A numeric field of `-0` equals `0` in `IF` conditions, as it already
   did in recodes; `IF X = 0 THEN DELETE` dropped `00` but kept `-0`.
 * A code that a recode sends to `.a`, and a later one to `.b`, is
@@ -20,6 +50,17 @@
   gigabytes; stops listing warnings after 1,000; and refuses a `/*`
   comment that is not closed, which dropped the rest of the setup
   without a word.
+* A data file of millions of short lines, or a setup of millions of
+  short statements or empty comments, takes far less memory: about 24
+  bytes per record rather than 50, and 66 per byte of such a setup
+  rather than up to 186.
+* A data or setup file too large for memory is an error rather than an
+  abort that takes R down.
+* Messages escape the characters that show as nothing or break a line
+  (zero-width spaces and joiners, the line and paragraph separators,
+  tag characters), as they did control characters.
+* The CI and release workflows' token can only read the repository,
+  except where the release publishes.
 * `n_max = 0` and `col_select = character(0)` no longer hand R's empty
   vectors to Rust as slices, which was undefined behaviour.
 

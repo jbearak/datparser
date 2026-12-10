@@ -22,6 +22,10 @@ on:
       - scripts/r-repo-index.html
       - DESCRIPTION
 
+# The token reads the repository only; a job that publishes asks for more.
+permissions:
+  contents: read
+
 jobs:
   source:
     runs-on: ubuntu-latest

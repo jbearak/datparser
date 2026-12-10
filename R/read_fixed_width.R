@@ -31,7 +31,9 @@
 #'   values that are not numbers only in them; the setup's own warnings
 #'   and the check for short records still cover every column. A name the
 #'   setup does not define is an error, unless it is given through
-#'   `tidyselect::any_of()`. Columns keep the setup's names. Naming them
+#'   `tidyselect::any_of()`. Predicates such as `tidyselect::where()`
+#'   are an error: columns are chosen before their values are read.
+#'   Columns keep the setup's names. Naming them
 #'   in `col_select`, as in `c(new = B)`, does not rename them.
 #' @param skip The number of rows to leave out at the start, counted
 #'   among the records the setup keeps: a number of 0 or more, rounded
@@ -199,7 +201,10 @@ select_columns <- function(select, names) {
     value <- tryCatch(rlang::eval_tidy(select), error = function(e) NULL)
     if (is.character(value)) select <- rlang::quo(tidyselect::all_of(!!value))
   }
-  unname(tidyselect::eval_select(select, stats::setNames(as.list(cols), names)))
+  # Columns are chosen before they are read, so there are only names:
+  # a predicate such as where(is.numeric) would test positions, not
+  # values, and is an error.
+  unname(tidyselect::eval_select(select, stats::setNames(as.list(cols), names), allow_predicates = FALSE))
 }
 
 # A factor from a labelled integer or double column: levels in order of
