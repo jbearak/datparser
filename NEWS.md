@@ -94,6 +94,10 @@
 
 ## Bug fixes
 
+* With `recodes = "tagged"`, many variables given one long VALUE list
+  no longer take time quadratic in the setup's size: 200,000 labels
+  shared by 100,000 variables took 6 seconds, even with `col_select`
+  naming one column, and now take a tenth of one.
 * A data file of more records than memory can index, such as tens of
   millions of empty lines or one-byte `RECFM=F` records, is an error
   rather than an abort that takes R down.
