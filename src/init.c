@@ -58,20 +58,42 @@ static SEXP utf8(const char *p, size_t n) {
   return Rf_mkCharLenCE(p, (int) n, CE_UTF8);
 }
 
+// A path as the file system takes it: on Windows UTF-8, which Rust
+// turns into the wide string Windows opens; elsewhere the bytes of the
+// native encoding, which name the file whatever the locale. Translated
+// to UTF-8 in a C locale, a path's non-ASCII bytes became text such as
+// <c3><a9>, which could name another file.
+static const char *path_char(SEXP x) {
+#ifdef _WIN32
+  return Rf_translateCharUTF8(x);
+#else
+  return Rf_translateChar(x);
+#endif
+}
+
 static const char **paths_arg(SEXP setup) {
   if (!Rf_isString(setup) || XLENGTH(setup) < 1) Rf_error("setup must be one or more paths");
   R_xlen_t n = XLENGTH(setup);
   const char **s = (const char **) R_alloc(n, sizeof(char *));
   for (R_xlen_t i = 0; i < n; i++) {
     if (STRING_ELT(setup, i) == NA_STRING) Rf_error("setup must not be NA");
-    s[i] = Rf_translateCharUTF8(STRING_ELT(setup, i));
+    s[i] = path_char(STRING_ELT(setup, i));
   }
   return s;
 }
 
-static const char *string_arg(SEXP x, const char *what) {
+static void check_string(SEXP x, const char *what) {
   if (!Rf_isString(x) || XLENGTH(x) != 1 || STRING_ELT(x, 0) == NA_STRING) Rf_error("%s must be a string", what);
+}
+
+static const char *string_arg(SEXP x, const char *what) {
+  check_string(x, what);
   return Rf_translateCharUTF8(STRING_ELT(x, 0));
+}
+
+static const char *path_arg(SEXP x, const char *what) {
+  check_string(x, what);
+  return path_char(STRING_ELT(x, 0));
 }
 
 static int flag_arg(SEXP x, const char *what) {
@@ -180,7 +202,7 @@ static SEXP column(const Table *t, size_t k, size_t first, size_t n, int kind, S
 // `n_max` rows. Returns list(columns, nrow, letters, warnings): `letters`
 // says which columns hold .a to .z in the rows read.
 static SEXP fw_read(SEXP setup, SEXP data, SEXP recodes, SEXP cols, SEXP skip, SEXP n_max) {
-  const char *d = string_arg(data, "file");
+  const char *d = path_arg(data, "file");
   const char *r = string_arg(recodes, "recodes");
   if (TYPEOF(cols) != INTSXP) Rf_error("cols must be integers");
   double sk = Rf_asReal(skip), nm = Rf_asReal(n_max);

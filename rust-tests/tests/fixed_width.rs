@@ -1798,3 +1798,39 @@ fn a_setup_with_cr_line_ends_reads_as_with_lf() {
     assert_eq!(g.value_labels("X"), [("1".into(), "a \"b\" c".into()), ("2".into(), "two".into())]);
     assert_eq!(g.warnings, lf.warnings);
 }
+
+#[test]
+fn a_file_of_utf8_and_other_bytes_is_warned_about() {
+    // One byte that is not UTF-8, in a comment, made the whole setup
+    // Windows-1252, so its 'é' compared as 'Ã©' without a word.
+    let setup = b"/* caf\xe9 */\nDATA; INPUT S $ 1-2 X 3;\nIF S = '\xc3\xa9' THEN X = .;";
+    let g = try_read_bytes(&[setup], "\u{e9}1\n".as_bytes(), Recodes::Setup, true).unwrap();
+    assert_eq!(g.kinds(), [WarningKind::NotAllUtf8], "{:?}", g.warnings);
+    assert!(g.warnings[0].1.starts_with("setup line 3: the setup is not all UTF-8"), "{:?}", g.warnings);
+    // The same of the data file.
+    let g = try_read_bytes(&[b"DATA; INPUT S $ 1-2;"], b"ab\n\xc3\xa9\n\xe9x\n", Recodes::Setup, true).unwrap();
+    assert_eq!(g.kinds(), [WarningKind::NotAllUtf8], "{:?}", g.warnings);
+    assert!(g.warnings[0].1.contains("from line 2 on"), "{:?}", g.warnings);
+    // A file of Windows-1252 alone is no warning.
+    let g = try_read_bytes(&[b"/* caf\xe9 */ DATA; INPUT S $ 1-2;"], b"\xe9a\n", Recodes::Setup, true).unwrap();
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_format_with_a_width_keeps_its_labels() {
+    let g = read("PROC FORMAT; VALUE yn 1='yes'; DATA; INPUT A 1 B 2; FORMAT A yn. B yn8.;", "11\n", Recodes::Setup);
+    assert_eq!(g.value_labels("B"), [("1".into(), "yes".into())]);
+    // A setup's own name ending in a digit is its own.
+    let g = read("PROC FORMAT; VALUE yn 1='yes'; VALUE yn8 1='ja'; DATA; INPUT B 1; FORMAT B yn8.;", "1\n", Recodes::Setup);
+    assert_eq!(g.value_labels("B"), [("1".into(), "ja".into())]);
+}
+
+#[test]
+fn the_datas_many_warnings_leave_room_for_the_setups() {
+    // 1,100 columns of text where numbers belong gave 1,100 warnings
+    // about the data, so the skipped statement was not listed.
+    let vars: String = (1..=1100).map(|i| format!("V{i} 1 ")).collect();
+    let g = read(&format!("DATA; INPUT {vars}; junk;"), "x\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("skipped line 1: junk;")), "{:?}", &g.warnings[990..]);
+    assert_eq!(g.warnings.len(), 1001);
+}

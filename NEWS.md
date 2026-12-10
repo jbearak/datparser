@@ -2,6 +2,17 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* `FORMAT B yn8.` gives `B` the labels of `VALUE yn`, as SAS reads a
+  width after the name; `B` lost them without a word.
+* A setup or data file that is UTF-8 apart from a few other bytes is
+  warned about: the whole file is read as Windows-1252, so one stray
+  byte in a comment made `IF S = 'é'` match nothing, and UTF-8 labels
+  came out garbled.
+* A file whose name is not ASCII is read in a C or other non-UTF-8
+  locale; a file named like the name's bytes, such as `d_<c3><a9>.dat`,
+  was read instead.
+* A data file with 1,000 warnings leaves room for the setup's: a
+  skipped statement was not listed.
 * A `DATA` statement after an `INPUT` gets a warning: every DATA step
   is read into one data set, so a second step's columns and `IF`
   statements joined the first's, and the first's `DELETE` dropped its
@@ -99,8 +110,9 @@
   without a word.
 * A data file of millions of short lines, or a setup of millions of
   short statements or empty comments, takes far less memory: about 24
-  bytes per record rather than 50, and 66 per byte of such a setup
-  rather than up to 186.
+  bytes per record rather than 50, and up to about 120 per byte of such
+  a setup rather than up to 186. A setup of so many tokens that they do
+  not fit in memory is an error rather than an abort that takes R down.
 * A data or setup file whose bytes cannot be held in memory is an
   error rather than an abort that takes R down.
 * Messages escape the characters that show as nothing or break a line

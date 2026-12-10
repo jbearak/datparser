@@ -1,6 +1,27 @@
 //! Text that is not UTF-8, read as Windows-1252 (see ADR 0004 of
 //! dta-parser, where this code comes from).
 
+/// For bytes that are not all UTF-8 but hold UTF-8 characters past
+/// ASCII, the line (from 1) of the first such character: read as
+/// Windows-1252, each shows as two or more others. Lines end at LF, or
+/// at CR in bytes with no LF. `None` for UTF-8, or for bytes with no
+/// such character, as Windows-1252 text almost always is.
+pub(crate) fn utf8_in_other_bytes(bytes: &[u8]) -> Option<usize> {
+    if std::str::from_utf8(bytes).is_ok() {
+        return None;
+    }
+    let mut at = 0;
+    for chunk in bytes.utf8_chunks() {
+        if let Some(i) = chunk.valid().bytes().position(|b| !b.is_ascii()) {
+            let before = &bytes[..at + i];
+            let end = if bytes.contains(&b'\n') { b'\n' } else { b'\r' };
+            return Some(1 + before.iter().filter(|&&b| b == end).count());
+        }
+        at += chunk.valid().len() + chunk.invalid().len();
+    }
+    None
+}
+
 /// `bytes` decoded as Windows-1252.
 pub(crate) fn windows_1252(bytes: &[u8]) -> String {
     if bytes.is_ascii() {

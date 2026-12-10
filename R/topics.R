@@ -16,7 +16,7 @@
 #' \item{`X = INPUT(S, w.);`}{Makes a numeric variable `X` from the first `w` bytes of the string variable `S`.}
 #' \item{`LABEL X = 'text' ...;`}{Sets variable labels. The `=` may be left out.}
 #' \item{`PROC FORMAT; VALUE name code = 'text' ...;`}{Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for `.A` to `.Z`. Options in parentheses after the name, such as `(MULTILABEL)`, are ignored.}
-#' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away.}
+#' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away.}
 #' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step.}
 #' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning.}
 #' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
@@ -144,7 +144,10 @@
 #' The setup and the data are each read as UTF-8 when the whole file is
 #' valid UTF-8, and as Windows-1252 otherwise. The text that conditions
 #' compare and assignments give is taken in the data file's encoding, so
-#' `IF S = 'é' ...` matches a field holding `é` either way. In a
+#' `IF S = 'é' ...` matches a field holding `é` either way. A file that
+#' is mostly UTF-8 with a few other bytes is read as Windows-1252 whole,
+#' so its UTF-8 characters read as two or three others and no longer
+#' match; such a file gets a warning naming the line of the first. In a
 #' Windows-1252 data file, text with a character Windows-1252 has not,
 #' such as a Chinese character, is an error.
 #'

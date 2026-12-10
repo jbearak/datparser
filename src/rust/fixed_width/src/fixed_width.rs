@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::encoding::{to_windows_1252, windows_1252};
+use crate::encoding::{to_windows_1252, utf8_in_other_bytes, windows_1252};
 use crate::error::{Error, Result};
 use crate::missing::{self, NOT_MISSING, SYSTEM};
 use crate::types::StorageType;
@@ -80,6 +80,9 @@ pub enum WarningKind {
     NulInString,
     /// String fields of a UTF-8 data file whose columns cut a character.
     CutCharacter,
+    /// A setup or data file that is not all UTF-8, read as Windows-1252,
+    /// that holds UTF-8 characters, which read as other characters.
+    NotAllUtf8,
 }
 
 /// Something the reader did that the caller should know about.
@@ -280,6 +283,15 @@ impl FixedWidthSetup {
             return Err(Error::invalid("no setup file was given"));
         }
         let mut warnings = Vec::new();
+        for (k, s) in setups.iter().enumerate() {
+            if let Some(line) = utf8_in_other_bytes(s.strip_prefix(BOM).unwrap_or(s)) {
+                let loc = Loc { file: (setups.len() > 1).then_some(k + 1), line };
+                let message = format!(
+                    "setup {loc}: the setup is not all UTF-8, so all of it was read as Windows-1252, and its UTF-8 characters, from this line's on, read as others"
+                );
+                warn(&mut warnings, WarningKind::NotAllUtf8, message);
+            }
+        }
         let texts: Vec<Cow<str>> = setups.iter().map(|s| lines_by_cr(text(s))).collect();
         let layout = parse_setup(&texts, commented_formats, commented_recodes, &mut warnings)?;
         let bytes = setups.iter().map(|s| s.len()).sum();
@@ -338,6 +350,12 @@ impl<'d> FixedWidth<'d> {
         let utf8 = std::str::from_utf8(&data).is_ok();
         if !utf8 {
             layout.encode_text(&mut warnings)?;
+            if let Some(line) = utf8_in_other_bytes(data.strip_prefix(BOM).unwrap_or(&data)) {
+                let message = format!(
+                    "the data file is not all UTF-8, so all of it was read as Windows-1252, and its UTF-8 characters, from line {line} on, read as others"
+                );
+                warn(&mut data_warnings, WarningKind::NotAllUtf8, message);
+            }
         }
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
@@ -520,16 +538,18 @@ fn warn(warnings: &mut Vec<FixedWidthWarning>, kind: WarningKind, message: Strin
 /// its own line saying there are more.
 fn data_first(data: Vec<FixedWidthWarning>, setup: Vec<FixedWidthWarning>) -> Vec<FixedWidthWarning> {
     // The kind of a list's line saying there are more, kept for the
-    // line that ends the whole.
+    // line that ends the whole. The setup's warnings keep up to half the
+    // places, so that a data file with many cannot crowd them out either.
     let mut more = None;
-    let mut cut = |mut ws: Vec<FixedWidthWarning>| {
-        if ws.len() > MAX_WARNINGS {
-            more = more.or(Some(ws[MAX_WARNINGS].kind));
-            ws.truncate(MAX_WARNINGS);
+    let data_cap = MAX_WARNINGS - setup.len().min(MAX_WARNINGS / 2);
+    let mut cut = |mut ws: Vec<FixedWidthWarning>, cap: usize| {
+        if ws.len() > cap {
+            more = more.or(Some(ws[cap].kind));
+            ws.truncate(cap);
         }
         ws
     };
-    let (data, setup) = (cut(data), cut(setup));
+    let (data, setup) = (cut(data, data_cap), cut(setup, MAX_WARNINGS));
     let (quotes, rest): (Vec<_>, Vec<_>) = setup.into_iter().partition(|w| w.kind == WarningKind::ValueLabelQuotes);
     let mut out = Vec::new();
     for w in data.into_iter().chain(quotes).chain(rest) {
@@ -643,8 +663,18 @@ impl Statement {
 
     /// Its tokens, cut short, with the `;`.
     fn code(&self) -> String {
-        let s: Vec<String> = self.toks.iter().map(Tok::show).collect();
-        let mut s = s.join(" ");
+        // Only the tokens that can show: a statement of millions would
+        // otherwise be written out whole to show 80 characters.
+        let mut s = String::new();
+        for (i, t) in self.toks.iter().enumerate() {
+            if s.chars().count() > 80 {
+                break;
+            }
+            if i > 0 {
+                s.push(' ');
+            }
+            s.push_str(&t.show());
+        }
         if s.chars().count() > 80 {
             s = s.chars().take(77).collect::<String>() + "...";
         }
@@ -716,7 +746,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 i = body;
             } else {
                 if commented_recodes && between {
-                    push_comment(&mut out, comment_unit(src, body, end, file, line));
+                    push_comment(&mut out, comment_unit(src, body, end, file, line)?)?;
                 }
                 line += b[i..end].iter().filter(|&&c| c == b'\n').count();
                 if close == Some(end) {
@@ -732,7 +762,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 i += 1;
             }
             if commented_recodes && close.is_none() && i < b.len() {
-                push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1));
+                push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1)?)?;
             }
             i += 1;
         } else if c == b';' {
@@ -743,6 +773,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 let (mut t, mut sp) = (std::mem::take(&mut toks), std::mem::take(&mut spans));
                 t.shrink_to_fit();
                 sp.shrink_to_fit();
+                room(&mut out)?;
                 out.push(Item::Statement(Statement { loc, toks: t, spans: sp, commented: close.is_some() }));
             }
             i += 1;
@@ -760,6 +791,8 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                     )));
                 }
             }
+            room(&mut spans)?;
+            room(&mut toks)?;
             spans.push(Span { start: i, end: next, line });
             line += b[i..next].iter().filter(|&&c| c == b'\n').count();
             toks.push(tok);
@@ -775,10 +808,23 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
 /// Keep a comment that may hold recodes: one with no statements in it
 /// holds none, and a setup of many such comments would otherwise take
 /// memory far beyond its size.
-fn push_comment(out: &mut Vec<Item>, unit: Unit) {
+fn push_comment(out: &mut Vec<Item>, unit: Unit) -> Result<()> {
     if !unit.pieces.is_empty() {
+        room(out)?;
         out.push(Item::Comment(unit));
     }
+    Ok(())
+}
+
+/// Room in `v` for one more, or an error: a setup of tens of megabytes
+/// of tokens would otherwise ask for more memory than there is and abort
+/// R. A one-byte token takes up to about 120 bytes, so a setup of them
+/// takes up to about that many times its size.
+fn room<T>(v: &mut Vec<T>) -> Result<()> {
+    if v.len() == v.capacity() {
+        v.try_reserve(1).map_err(|_| Error::invalid("the setup file's statements do not fit in memory"))?;
+    }
+    Ok(())
 }
 
 /// The statements of `src`, with no comment read as code.
@@ -798,7 +844,7 @@ fn plain_statements(src: &str) -> Result<Vec<Statement>> {
 /// `;` (so that a quote cannot run past one) into pieces each lexed on
 /// its own. A final piece without `;` counts: the comment is lexed apart
 /// from the code around it. Empty pieces are left out.
-fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: usize) -> Unit {
+fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: usize) -> Result<Unit> {
     let b = &src.as_bytes()[..end];
     let mut pieces = Vec::new();
     let mut line_at = line;
@@ -824,6 +870,8 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
                 }
                 match token(&b[..stop], i, Loc { file, line: l }) {
                     Ok((tok, next)) => {
+                        room(&mut spans)?;
+                        room(&mut toks)?;
                         spans.push(Span { start: i, end: next, line: l });
                         l += b[i..next].iter().filter(|&&c| c == b'\n').count();
                         toks.push(tok);
@@ -836,6 +884,7 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
                 }
             }
         }
+        room(&mut pieces)?;
         if !ok {
             pieces.push(None);
         } else if !toks.is_empty() {
@@ -846,7 +895,7 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
         line_at += b[a..stop].iter().filter(|&&c| c == b'\n').count();
         a = stop + 1;
     }
-    Unit { loc: Loc { file, line }, pieces }
+    Ok(Unit { loc: Loc { file, line }, pieces })
 }
 
 /// Whether a block comment's text, ignoring whitespace, is a `PROC FORMAT`
@@ -1331,7 +1380,12 @@ fn parse_setup(
         }
     }
     // The last FORMAT to name a variable decides its labels, as in SAS.
-    for (loc, name, fmt) in formats {
+    for (loc, name, mut fmt) in formats {
+        // A format's name cannot end in a digit, so `yn8.` is `yn` with a
+        // width of 8, unless the setup defines `yn8` itself.
+        if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
+            f.truncate(f.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+        }
         match layout.find(&name) {
             Some(k) => layout.vars[k].format = fmt,
             // A name that loses a format it never had loses nothing.

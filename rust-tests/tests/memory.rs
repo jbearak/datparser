@@ -57,3 +57,15 @@ fn many_one_byte_fixed_records_are_an_error() {
     let message = read_error(b"DATA; INFILE x RECFM=F LRECL=1; INPUT A 1;", vec![b'1'; 48 << 20]);
     assert!(message.contains("do not fit in memory"), "{message}");
 }
+
+// One statement of 40 million `(` is 40 million tokens, whose list is
+// more than the allocator gives: an error, where it aborted.
+#[test]
+fn a_setup_of_tens_of_millions_of_tokens_is_an_error() {
+    let mut setup = b"DATA; INPUT A 1;\n".to_vec();
+    setup.resize(setup.len() + (40 << 20), b'(');
+    match FixedWidthSetup::parse(&[&setup], false) {
+        Ok(_) => panic!("the setup fit in memory"),
+        Err(e) => assert!(e.message.contains("do not fit in memory"), "{}", e.message),
+    }
+}
