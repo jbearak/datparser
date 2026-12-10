@@ -769,6 +769,16 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 line += (b[i] == b'\n') as usize;
                 i += 1;
             }
+            // SAS runs macro statements inside a `*` comment, so one may
+            // start a macro definition, which parse_setup rejects. Only
+            // for code: `long_names` is false only when the setup is
+            // read as code, not when a comment's text is classified.
+            if !long_names && close.is_none() && opens_macro(&b[first.0..i]) {
+                return Err(Error::invalid(format!(
+                    "setup {}: %MACRO: macro definitions are not supported",
+                    Loc { file, line: first.1 }
+                )));
+            }
             if commented_recodes && close.is_none() && i < b.len() {
                 push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1)?)?;
             }
@@ -812,6 +822,15 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, comment: None }));
     }
     Ok(out)
+}
+
+/// Whether `text` holds `%MACRO` (`%` and the word MACRO, in any case,
+/// perhaps with blanks between).
+fn opens_macro(text: &[u8]) -> bool {
+    text.iter().enumerate().filter(|(_, &c)| c == b'%').any(|(i, _)| {
+        let rest = text[i + 1..].trim_ascii_start();
+        rest.len() >= 5 && rest[..5].eq_ignore_ascii_case(b"MACRO") && !rest.get(5).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+    })
 }
 
 /// Keep a comment that may hold recodes: one with no statements in it
@@ -1338,7 +1357,9 @@ fn parse_setup(
         // A macro definition's statements run only where it is called,
         // and where it ends depends on macro comments and quoting that
         // the reader does not follow: it is not read.
-        if st.toks.windows(2).any(|w| w[0].is_sym("%") && w[1].is_word("MACRO")) {
+        // `%* ...;` is a macro comment.
+        let macro_comment = st.toks[0].is_sym("%") && st.toks.get(1).is_some_and(|t| t.is_sym("*"));
+        if !macro_comment && st.toks.windows(2).any(|w| w[0].is_sym("%") && w[1].is_word("MACRO")) {
             return Err(st.error("%MACRO: macro definitions are not supported"));
         }
         let was_after_delete = std::mem::take(&mut after_delete);
