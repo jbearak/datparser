@@ -313,7 +313,7 @@ impl<'d> FixedWidth<'d> {
         };
         if !program.layout.deletes.is_empty() {
             let all = Lengths::new(&records);
-            let select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all)));
+            let select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all, None)));
             if select_cost > allowance {
                 return Err(too_much("selecting the records"));
             }
@@ -2245,7 +2245,7 @@ impl Program {
                 let cell = if vars[k].is_str { rows.saturating_mul(32).saturating_add(field) } else { rows.saturating_mul(8) };
                 self.steps[k].iter().fold(cell.saturating_add(field), |sum, step| {
                     sum.saturating_add(match step {
-                        Step::Set { cond, value } => self.cond_cost(cond, lens).saturating_add(match value {
+                        Step::Set { cond, value } => self.cond_cost(cond, lens, Some(k)).saturating_add(match value {
                             Const::Str(s) => rows.saturating_mul(s.len()),
                             _ => 0,
                         }),
@@ -2262,21 +2262,23 @@ impl Program {
         self.layout.vars[k].cols.map_or(0, |(a, b)| lens.bytes(a, b))
     }
 
-    /// What testing `cond` on every record of `lens` costs: per
-    /// comparison, one for each record and the bytes of its field, and
-    /// for text compared with a string a statement may have assigned, the
-    /// shorter of the two on each record (a comparison stops at the
-    /// shorter).
-    fn cond_cost(&self, cond: &Cond, lens: &Lengths) -> usize {
+    /// What testing `cond`, a condition of a statement assigning
+    /// `target` (or a record selection), on every record of `lens` costs:
+    /// per comparison, one for each record and the bytes of its field,
+    /// and for text compared with `target`, which an earlier statement
+    /// may have assigned, the shorter of the two on each record (a
+    /// comparison stops at the shorter). Any other variable a condition
+    /// reads is its field ([`check_order`]).
+    fn cond_cost(&self, cond: &Cond, lens: &Lengths, target: Option<usize>) -> usize {
         match cond {
             Cond::Cmp { var, value, .. } => {
                 let text = match value {
-                    Const::Str(s) => lens.rows().saturating_mul(s.len().min(self.assigned[*var])),
+                    Const::Str(s) if target == Some(*var) => lens.rows().saturating_mul(s.len().min(self.assigned[*var])),
                     _ => 0,
                 };
                 lens.rows().saturating_add(self.field_bytes(*var, lens)).saturating_add(text)
             }
-            Cond::And(cs) | Cond::Or(cs) => cs.iter().fold(0usize, |sum, c| sum.saturating_add(self.cond_cost(c, lens))),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().fold(0usize, |sum, c| sum.saturating_add(self.cond_cost(c, lens, target))),
         }
     }
 

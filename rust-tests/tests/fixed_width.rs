@@ -1449,9 +1449,16 @@ fn reads_that_would_take_too_long_are_refused() {
     let long = format!("a{}b", " ".repeat(1 << 20));
     let g = read(&format!("DATA; INPUT S $ 1 X 2; IF S = '{long}' THEN X = 1;"), &"a1\n".repeat(1000), Recodes::Setup);
     assert_eq!(g.nums("X").len(), 1000);
-    let setup = format!("DATA; INPUT S $ 1 X 2; IF X = 1 THEN S = '{long}'; IF S = '{long}' THEN S = 'z';");
-    let e = err(&setup, &"a1\n".repeat(1000));
+    // 130 records: the assignment alone costs about 1.4e8, and the
+    // comparison of S with the text it may hold doubles that.
+    let assign = format!("DATA; INPUT S $ 1 X 2; IF X = 1 THEN S = '{long}';");
+    assert_eq!(read(&assign, &"a1\n".repeat(130), Recodes::Setup).strs("S").len(), 130);
+    let e = err(&format!("{assign} IF S = '{long}' THEN S = 'z';"), &"a1\n".repeat(130));
     assert!(e.contains("would take more than 268435456 steps"), "{e}");
+    // Another variable's condition reads S's field, not the text
+    // assigned to it.
+    let g = read(&format!("DATA; INPUT S $ 1 X 2 Y 3; IF S = '{long}' THEN X = 2; IF Y = 1 THEN S = '{long}';"), &"a11\n".repeat(130), Recodes::Setup);
+    assert_eq!(g.nums("X").len(), 130);
     // A condition's comparisons count, in record selection too.
     let ors: Vec<String> = (1..=3000).map(|i| format!("Y = {i}")).collect();
     let e = err(&format!("DATA; INPUT X 1 Y 2; IF {} THEN DELETE;", ors.join(" OR ")), &"1\n".repeat(100_000));
