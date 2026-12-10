@@ -5,6 +5,8 @@
 * The statements of a macro definition (`%MACRO name; ... %MEND;`) are
   skipped, with a warning. They were read as the DATA step's, so an
   `IF X = 1 THEN X = 9;` in a macro never called changed `X`.
+  A definition that quotes text with `%STR`, `%NRSTR` or the like is
+  an error, as the quoted text may hide where it ends.
 * Inline data (`DATALINES`, `CARDS`, `LINES` or their `4` forms) in the
   DATA step is an error. Its lines were read as statements.
 * `RUN CANCEL;`, `RECFM` and `LRECL` on `FILENAME`, and `LINESIZE`,

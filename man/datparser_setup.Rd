@@ -25,7 +25,7 @@ says otherwise) and what makes it stop with an error.
 \item{\verb{FORMAT X Y name. ...;}}{Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. A width after the name, as in \code{name8.}, is allowed. SAS formats such as \code{8.2} and \verb{$20.}, and formats no \code{VALUE} defines, add no labels. The last \code{FORMAT} to name a variable decides, as in SAS: a later SAS format, or the name with no format (\verb{FORMAT X;}), takes the labels away. \verb{_ALL_}, \verb{_NUMERIC_} and \verb{_CHARACTER_} stand for every variable, every numeric one and every string one, so \verb{FORMAT _ALL_;} takes every variable's labels away.}
 \item{\code{RUN}, \code{QUIT}}{End a \code{PROC} step, without a warning. They do not end the data step. \verb{RUN CANCEL;} is read as \code{RUN;}, with a warning: the step is still read.}
 \item{\code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME}}{Ignored, without a warning; a \code{FILENAME} with \code{RECFM} or \code{LRECL} gets a warning, as records are read as \code{INFILE} gives them.}
-\item{\verb{\%MACRO name; ... \%MEND;}}{Skipped with a warning, with every statement up to its \verb{\%MEND}: SAS runs a macro's statements only where the macro is called.}
+\item{\verb{\%MACRO name; ... \%MEND;}}{Skipped with a warning, with every statement up to its \verb{\%MEND}: SAS runs a macro's statements only where the macro is called. \verb{\%MEND} ends it wherever it falls. A definition that quotes text with \verb{\%STR}, \verb{\%NRSTR} or another macro quoting function is an error, as the quoted text may hide where it ends.}
 \item{\verb{LENGTH X 8;}}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning.}
 }
 
@@ -98,6 +98,8 @@ positive whole number, or a data file whose size is not a whole
 number of \code{RECFM=F} records;
 \item has inline data (\code{DATALINES}, \code{CARDS}, \code{LINES} or their \code{4} forms)
 in the DATA step, whose lines are data, not statements;
+\item has a macro definition that quotes text with \verb{\%STR}, \verb{\%NRSTR} or
+another macro quoting function;
 \item has a second \code{INFILE} whose records differ from the first's:
 fixed-length (\code{RECFM=F} or \code{FB}) rather than lines, or another
 \code{LRECL} (one data file is read, with one record layout);

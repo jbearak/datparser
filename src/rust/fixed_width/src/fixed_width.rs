@@ -1338,8 +1338,8 @@ fn parse_setup(
             Tok::Word(w) if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) => w.to_ascii_uppercase(),
             _ => String::new(),
         };
-        let macro_word = |w: &str| st.toks[0].is_sym("%") && st.toks.get(1).is_some_and(|t| t.is_word(w));
-        if macro_word("MACRO") {
+        let starts_macro = st.toks[0].is_sym("%") && st.toks.get(1).is_some_and(|t| t.is_word("MACRO"));
+        if starts_macro || in_macro > 0 {
             if in_macro == 0 {
                 let name = match st.toks.get(2) {
                     Some(Tok::Word(w)) => format!(" {w}"),
@@ -1348,11 +1348,26 @@ fn parse_setup(
                 let message = format!("{}: skipped the definition of macro{name}, up to its %MEND: a macro runs only where it is called", st.loc);
                 warn(warnings, WarningKind::SkippedStatement, message);
             }
-            in_macro += 1;
-            continue;
-        }
-        if in_macro > 0 {
-            in_macro -= macro_word("MEND") as usize;
+            // A macro's text need not end at a `;`, so `%MACRO` and `%MEND`
+            // count wherever they are; the rest of a `%MEND` is its name.
+            for w in st.toks.windows(2).filter(|w| w[0].is_sym("%")) {
+                let Tok::Word(word) = &w[1] else { continue };
+                match word.to_ascii_uppercase().as_str() {
+                    "MACRO" => in_macro += 1,
+                    "MEND" => {
+                        in_macro -= 1;
+                        if in_macro == 0 {
+                            break;
+                        }
+                    }
+                    // Quoted text may hold a `%MEND` or a `;` that does not
+                    // end the definition, which the reader cannot tell.
+                    "STR" | "NRSTR" | "QUOTE" | "NRQUOTE" | "BQUOTE" | "NRBQUOTE" | "SUPERQ" => {
+                        return Err(st.error(&format!("a macro definition quotes text with %{word}, which may hide where it ends; it is not read")));
+                    }
+                    _ => {}
+                }
+            }
             continue;
         }
         let was_after_delete = std::mem::take(&mut after_delete);
@@ -1360,7 +1375,9 @@ fn parse_setup(
             // FILENAME's record options would apply to an INFILE naming
             // its fileref; only INFILE's are read.
             "FILENAME" => {
-                if st.toks.iter().any(|t| t.is_word("RECFM") || t.is_word("LRECL")) {
+                // The first word after FILENAME is the fileref.
+                let option = |w: &[Tok]| (w[0].is_word("RECFM") || w[0].is_word("LRECL")) && w[1].is_sym("=");
+                if st.toks.get(2..).is_some_and(|t| t.windows(2).any(option)) {
                     let message = format!("{}: FILENAME's RECFM and LRECL are ignored; records are read as INFILE gives them", st.loc);
                     warn(warnings, WarningKind::SkippedStatement, message);
                 }
@@ -2887,7 +2904,9 @@ impl Program {
                 }
             }
         }
-        narrow_commented(&mut layout);
+        if layout.assigns.iter().any(|a| a.comment.is_some()) {
+            narrow_commented(&mut layout);
+        }
         for a in &layout.assigns {
             let mut codes = Vec::new();
             let recode = match a.value {

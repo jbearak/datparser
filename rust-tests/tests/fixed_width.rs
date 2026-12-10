@@ -1966,7 +1966,7 @@ fn filename_record_options_are_said_to_be_ignored() {
     assert_eq!(g.nums("X"), [Ok(1.0)]);
     assert!(g.warnings.iter().any(|w| w.1.contains("FILENAME's RECFM and LRECL are ignored")), "{:?}", g.warnings);
     // A FILENAME that only names the file says nothing.
-    let g = read("FILENAME src 'x.dat'; DATA; INFILE src; INPUT X 1;", "1\n", Recodes::Setup);
+    let g = read("FILENAME src 'x.dat'; FILENAME RECFM 'y.dat'; DATA; INFILE src; INPUT X 1;", "1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }
 
@@ -1985,6 +1985,12 @@ fn a_macro_definition_is_not_run() {
     // Nested definitions end at their own %MEND.
     let g = read("DATA; INPUT X 1;\n%MACRO a; %MACRO b; X=7; %MEND b; X=9; %MEND a;", "1\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(1.0)]);
+    // %MEND need not start a statement.
+    let g = read("DATA; INPUT X 1; %macro cols; X Y %mend cols; IF X=1 THEN X=8;", "1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(8.0)]);
+    // Quoted text could hide where the definition ends.
+    let e = err("DATA; INPUT X 1; %macro m; %let t=%nrstr(;%mend;); IF X=1 THEN X=9; %mend;", "1\n");
+    assert!(e.contains("quotes text with %nrstr"), "{e}");
 }
 
 #[test]
