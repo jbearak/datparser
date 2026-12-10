@@ -311,10 +311,12 @@ impl<'d> FixedWidth<'d> {
                 data.len()
             ))
         };
-        let all = Lengths::new(&records);
-        let select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all)));
-        if select_cost > allowance {
-            return Err(too_much("selecting the records"));
+        if !program.layout.deletes.is_empty() {
+            let all = Lengths::new(&records);
+            let select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all)));
+            if select_cost > allowance {
+                return Err(too_much("selecting the records"));
+            }
         }
         let kept: Vec<Rec> = records.into_iter().filter(|r| program.keep(&data, r)).collect();
         let costs = program.costs(&Lengths::new(&kept));
@@ -1791,10 +1793,15 @@ impl<'a> CondParser<'a> {
     /// for a string.
     fn value(&mut self, var: usize) -> std::result::Result<Const, ()> {
         let len = if self.t.get(self.i).is_some_and(|x| x.is_sym("-") || x.is_sym("+")) { 2 } else { 1 };
-        let value = self.t.get(self.i..self.i + len).and_then(constant).ok_or(())?;
+        let mut value = self.t.get(self.i..self.i + len).and_then(constant).ok_or(())?;
         self.i += len;
         if matches!(value, Const::Str(_)) != self.layout.vars[var].is_str {
             return Err(());
+        }
+        // A field is compared without its trailing blanks, and so is the
+        // text it is compared with: cut them once, not on every record.
+        if let Const::Str(s) = &mut value {
+            s.truncate(s.trim_end().len());
         }
         Ok(value)
     }
@@ -2242,11 +2249,17 @@ impl Program {
     }
 
     /// What testing `cond` on every record of `lens` costs: per
-    /// comparison, one for each record and the bytes of its field.
+    /// comparison, one for each record, the bytes of its field, and for
+    /// text, its length on each record (a string compares at most that
+    /// many bytes, whatever an earlier statement left in it).
     fn cond_cost(&self, cond: &Cond, lens: &Lengths) -> usize {
-        let mut vars = Vec::new();
-        cond.vars(&mut vars);
-        vars.iter().fold(0usize, |sum, &v| sum.saturating_add(lens.rows()).saturating_add(self.field_bytes(v, lens)))
+        match cond {
+            Cond::Cmp { var, value, .. } => {
+                let text = if let Const::Str(s) = value { lens.rows().saturating_mul(s.len()) } else { 0 };
+                lens.rows().saturating_add(self.field_bytes(*var, lens)).saturating_add(text)
+            }
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().fold(0usize, |sum, c| sum.saturating_add(self.cond_cost(c, lens))),
+        }
     }
 
     /// Whether a record is kept: no `IF ... THEN DELETE` holds for it.
@@ -2328,7 +2341,7 @@ impl Program {
                     _ => self.base(data, rec, *var).0,
                 };
                 let ord = match (v, value) {
-                    (Val::Str(s), Const::Str(t)) => s.cmp(t.trim_end().as_bytes()),
+                    (Val::Str(s), Const::Str(t)) => s.cmp(t.as_bytes()),
                     (Val::Num(x, c), Const::Num(y)) => order((x, c), (*y, NOT_MISSING)),
                     (Val::Num(x, c), Const::Missing(m)) => order((x, c), (0.0, *m)),
                     _ => return false,

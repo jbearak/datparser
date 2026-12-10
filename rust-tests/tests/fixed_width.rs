@@ -1443,6 +1443,10 @@ fn reads_that_would_take_too_long_are_refused() {
     let data = format!("{}\n{}", "x".repeat(1 << 20), "y\n".repeat(300));
     let g = read("DATA; INPUT S $ 1-1048576;", &data, Recodes::Setup);
     assert_eq!(g.strs("S").len(), 301);
+    // So does the text a string is compared with, on every record.
+    let setup = format!("DATA; INPUT S $ 1 X 2; IF S = 'a{}b' THEN X = 1;", " ".repeat(1 << 20));
+    let e = err(&setup, &"a1\n".repeat(1000));
+    assert!(e.contains("would take more than 268435456 steps"), "{e}");
     // A condition's comparisons count, in record selection too.
     let ors: Vec<String> = (1..=3000).map(|i| format!("Y = {i}")).collect();
     let e = err(&format!("DATA; INPUT X 1 Y 2; IF {} THEN DELETE;", ors.join(" OR ")), &"1\n".repeat(100_000));
