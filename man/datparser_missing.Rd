@@ -38,7 +38,8 @@ one label, their texts joined by \code{" / "}.
 variable, the codes recoded to \code{.} become the tagged NAs \code{.a},
 \code{.b}, ... in the order the setup names them, and each code's value
 label moves to its letter. Letters the setup itself assigns to that
-variable (with \code{.A} to \code{.Z}) are skipped. If a variable recodes more
+variable (with \code{.A} to \code{.Z}), and letters its format labels, are
+skipped. If a variable recodes more
 distinct codes to \code{.} than it has letters free, the read stops with
 an error; use \code{"setup"} for that file.
 \item \code{recodes = "none"} ignores the recodes, so the codes stay numbers

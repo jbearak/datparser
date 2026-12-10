@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::encoding::{to_windows_1252, windows_1252};
+use crate::encoding::{to_windows_1252, utf8_in_other_bytes, windows_1252};
 use crate::error::{Error, Result};
 use crate::missing::{self, NOT_MISSING, SYSTEM};
 use crate::types::StorageType;
@@ -80,6 +80,9 @@ pub enum WarningKind {
     NulInString,
     /// String fields of a UTF-8 data file whose columns cut a character.
     CutCharacter,
+    /// A setup or data file that is not all UTF-8, read as Windows-1252,
+    /// that holds UTF-8 characters, which read as other characters.
+    NotAllUtf8,
 }
 
 /// Something the reader did that the caller should know about.
@@ -280,7 +283,14 @@ impl FixedWidthSetup {
             return Err(Error::invalid("no setup file was given"));
         }
         let mut warnings = Vec::new();
-        let texts: Vec<Cow<str>> = setups.iter().map(|s| text(s)).collect();
+        for (k, s) in setups.iter().enumerate() {
+            if let Some(line) = utf8_in_other_bytes(s.strip_prefix(BOM).unwrap_or(s)) {
+                let loc = Loc { file: (setups.len() > 1).then_some(k + 1), line };
+                let message = format!("setup {loc}: not all UTF-8, so read as Windows-1252: UTF-8 text from here on is garbled");
+                warn(&mut warnings, WarningKind::NotAllUtf8, message);
+            }
+        }
+        let texts: Vec<Cow<str>> = setups.iter().map(|s| lines_by_cr(text(s))).collect();
         let layout = parse_setup(&texts, commented_formats, commented_recodes, &mut warnings)?;
         let bytes = setups.iter().map(|s| s.len()).sum();
         Ok(FixedWidthSetup { layout, warnings, bytes })
@@ -338,6 +348,10 @@ impl<'d> FixedWidth<'d> {
         let utf8 = std::str::from_utf8(&data).is_ok();
         if !utf8 {
             layout.encode_text(&mut warnings)?;
+            if let Some(line) = utf8_in_other_bytes(data.strip_prefix(BOM).unwrap_or(&data)) {
+                let message = format!("data line {line}: not all UTF-8, so read as Windows-1252: UTF-8 text from here on is garbled");
+                warn(&mut data_warnings, WarningKind::NotAllUtf8, message);
+            }
         }
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
@@ -520,16 +534,18 @@ fn warn(warnings: &mut Vec<FixedWidthWarning>, kind: WarningKind, message: Strin
 /// its own line saying there are more.
 fn data_first(data: Vec<FixedWidthWarning>, setup: Vec<FixedWidthWarning>) -> Vec<FixedWidthWarning> {
     // The kind of a list's line saying there are more, kept for the
-    // line that ends the whole.
+    // line that ends the whole. The setup's warnings keep up to half the
+    // places, so that a data file with many cannot crowd them out either.
     let mut more = None;
-    let mut cut = |mut ws: Vec<FixedWidthWarning>| {
-        if ws.len() > MAX_WARNINGS {
-            more = more.or(Some(ws[MAX_WARNINGS].kind));
-            ws.truncate(MAX_WARNINGS);
+    let data_cap = MAX_WARNINGS - setup.len().min(MAX_WARNINGS / 2);
+    let mut cut = |mut ws: Vec<FixedWidthWarning>, cap: usize| {
+        if ws.len() > cap {
+            more = more.or(Some(ws[cap].kind));
+            ws.truncate(cap);
         }
         ws
     };
-    let (data, setup) = (cut(data), cut(setup));
+    let (data, setup) = (cut(data, data_cap), cut(setup, MAX_WARNINGS));
     let (quotes, rest): (Vec<_>, Vec<_>) = setup.into_iter().partition(|w| w.kind == WarningKind::ValueLabelQuotes);
     let mut out = Vec::new();
     for w in data.into_iter().chain(quotes).chain(rest) {
@@ -552,6 +568,17 @@ fn text(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(s) => Cow::Borrowed(s),
         Err(_) => Cow::Owned(windows_1252(bytes)),
+    }
+}
+
+/// A text whose lines end in CR alone, as old Mac files' do, with each
+/// CR made LF, so that its lines are counted and a label's stray quotes
+/// stop at its line's end; any other text as it is. The length is kept.
+fn lines_by_cr(s: Cow<'_, str>) -> Cow<'_, str> {
+    if s.contains('\r') && !s.contains('\n') {
+        Cow::Owned(s.replace('\r', "\n"))
+    } else {
+        s
     }
 }
 
@@ -621,6 +648,9 @@ struct Statement {
     toks: Vec<Tok>,
     /// Each token's place, in step with `toks`.
     spans: Vec<Span>,
+    /// For a statement read from a block comment that
+    /// `commented_formats` reads as code, where the comment ends.
+    comment: Option<usize>,
 }
 
 impl Statement {
@@ -630,9 +660,30 @@ impl Statement {
 
     /// Its tokens, cut short, with the `;`.
     fn code(&self) -> String {
-        let s: Vec<String> = self.toks.iter().map(Tok::show).collect();
-        let mut s = s.join(" ");
-        if s.chars().count() > 80 {
+        // Only the tokens that can show: a statement of millions would
+        // otherwise be written out whole to show 80 characters.
+        // A token is cut too, as one may be megabytes long.
+        let mut s = String::new();
+        let mut n = 0;
+        for (i, t) in self.toks.iter().enumerate() {
+            if n > 80 {
+                break;
+            }
+            if i > 0 {
+                s.push(' ');
+                n += 1;
+            }
+            let (quote, text): (&str, Cow<str>) = match t {
+                Tok::Word(w) | Tok::Num(w) | Tok::Sym(w) => ("", Cow::Borrowed(w)),
+                Tok::Str(w) => ("'", Cow::Borrowed(w)),
+                Tok::Missing(_) => ("", Cow::Owned(t.show())),
+            };
+            for c in quote.chars().chain(text.chars()).chain(quote.chars()).take(81 - n.min(81)) {
+                s.push(c);
+                n += 1;
+            }
+        }
+        if n > 80 {
             s = s.chars().take(77).collect::<String>() + "...";
         }
         format!("{s};")
@@ -698,12 +749,12 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 return Err(Error::invalid(format!("setup {}: a /* comment is not closed", Loc { file, line })));
             };
             let between = toks.is_empty() && close.is_none();
-            if commented_formats && between && commented_format(&src[body..end]) {
+            if commented_formats && between && commented_format(&src[body..end])? {
                 close = Some(end);
                 i = body;
             } else {
                 if commented_recodes && between {
-                    push_comment(&mut out, comment_unit(src, body, end, file, line));
+                    push_comment(&mut out, comment_unit(src, body, end, file, line)?)?;
                 }
                 line += b[i..end].iter().filter(|&&c| c == b'\n').count();
                 if close == Some(end) {
@@ -719,7 +770,7 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 i += 1;
             }
             if commented_recodes && close.is_none() && i < b.len() {
-                push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1));
+                push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1)?)?;
             }
             i += 1;
         } else if c == b';' {
@@ -730,7 +781,8 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 let (mut t, mut sp) = (std::mem::take(&mut toks), std::mem::take(&mut spans));
                 t.shrink_to_fit();
                 sp.shrink_to_fit();
-                out.push(Item::Statement(Statement { loc, toks: t, spans: sp }));
+                room(&mut out)?;
+                out.push(Item::Statement(Statement { loc, toks: t, spans: sp, comment: close }));
             }
             i += 1;
         } else {
@@ -747,6 +799,8 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                     )));
                 }
             }
+            room(&mut spans)?;
+            room(&mut toks)?;
             spans.push(Span { start: i, end: next, line });
             line += b[i..next].iter().filter(|&&c| c == b'\n').count();
             toks.push(tok);
@@ -754,7 +808,8 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         }
     }
     if !toks.is_empty() {
-        out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans }));
+        room(&mut out)?;
+        out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, comment: None }));
     }
     Ok(out)
 }
@@ -762,30 +817,47 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
 /// Keep a comment that may hold recodes: one with no statements in it
 /// holds none, and a setup of many such comments would otherwise take
 /// memory far beyond its size.
-fn push_comment(out: &mut Vec<Item>, unit: Unit) {
+fn push_comment(out: &mut Vec<Item>, unit: Unit) -> Result<()> {
     if !unit.pieces.is_empty() {
+        room(out)?;
         out.push(Item::Comment(unit));
     }
+    Ok(())
 }
+
+/// Room in `v` for one more, or an error: a setup of tens of megabytes
+/// of tokens would otherwise ask for more memory than there is and abort
+/// R. A one-byte token takes up to about 95 bytes, so a setup of them
+/// takes up to about that many times its size.
+fn room<T>(v: &mut Vec<T>) -> Result<()> {
+    if v.len() == v.capacity() {
+        v.try_reserve(1).map_err(|_| Error::invalid(NO_ROOM))?;
+    }
+    Ok(())
+}
+
+/// The error of [`room`].
+const NO_ROOM: &str = "the setup file's statements do not fit in memory";
 
 /// The statements of `src`, with no comment read as code.
 fn plain_statements(src: &str) -> Result<Vec<Statement>> {
     // Only to tell what a comment holds: a long name is an error when the
     // statements are read as code.
-    Ok(statements(src, None, false, false, true)?
-        .into_iter()
-        .filter_map(|item| match item {
-            Item::Statement(st) => Some(st),
-            Item::Comment(_) => None,
-        })
-        .collect())
+    let mut out = Vec::new();
+    for item in statements(src, None, false, false, true)? {
+        if let Item::Statement(st) = item {
+            room(&mut out)?;
+            out.push(st);
+        }
+    }
+    Ok(out)
 }
 
 /// The comment `src[start..end]`, which begins on `line`, split on raw
 /// `;` (so that a quote cannot run past one) into pieces each lexed on
 /// its own. A final piece without `;` counts: the comment is lexed apart
 /// from the code around it. Empty pieces are left out.
-fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: usize) -> Unit {
+fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: usize) -> Result<Unit> {
     let b = &src.as_bytes()[..end];
     let mut pieces = Vec::new();
     let mut line_at = line;
@@ -811,6 +883,8 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
                 }
                 match token(&b[..stop], i, Loc { file, line: l }) {
                     Ok((tok, next)) => {
+                        room(&mut spans)?;
+                        room(&mut toks)?;
                         spans.push(Span { start: i, end: next, line: l });
                         l += b[i..next].iter().filter(|&&c| c == b'\n').count();
                         toks.push(tok);
@@ -823,29 +897,40 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
                 }
             }
         }
+        room(&mut pieces)?;
         if !ok {
             pieces.push(None);
         } else if !toks.is_empty() {
             toks.shrink_to_fit();
             spans.shrink_to_fit();
-            pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans }));
+            pieces.push(Some(Statement { loc: Loc { file, line: first_line }, toks, spans, comment: None }));
         }
         line_at += b[a..stop].iter().filter(|&&c| c == b'\n').count();
         a = stop + 1;
     }
-    Unit { loc: Loc { file, line }, pieces }
+    Ok(Unit { loc: Loc { file, line }, pieces })
 }
 
 /// Whether a block comment's text, ignoring whitespace, is a `PROC FORMAT`
 /// step (`PROC FORMAT;`, `VALUE` statements, and an optional `RUN;` or
 /// `QUIT;`) or one `FORMAT` statement. A comment that only mentions them
-/// is not.
-fn commented_format(body: &str) -> bool {
+/// is not. Running out of memory is an error, not a comment.
+fn commented_format(body: &str) -> Result<bool> {
     if !body.trim_end().ends_with(';') {
-        return false;
+        return Ok(false);
     }
-    let Ok(stmts) = plain_statements(body) else { return false };
-    match stmts.as_slice() {
+    // Only a comment whose first statement starts `PROC FORMAT` or
+    // `FORMAT` is tokenized whole: a long one of prose could otherwise
+    // not fit in memory.
+    if !format_start(body.as_bytes()) {
+        return Ok(false);
+    }
+    let stmts = match plain_statements(body) {
+        Ok(stmts) => stmts,
+        Err(e) if e.message == NO_ROOM => return Err(e),
+        Err(_) => return Ok(false),
+    };
+    let format = match stmts.as_slice() {
         [proc, rest @ ..] if proc.toks[0].is_word("PROC") && proc.toks.get(1).is_some_and(|t| t.is_word("FORMAT")) => {
             let values = match rest {
                 [values @ .., last] if last.toks.len() == 1 && (last.toks[0].is_word("RUN") || last.toks[0].is_word("QUIT")) => values,
@@ -868,7 +953,42 @@ fn commented_format(body: &str) -> bool {
                 && !bare
         }
         _ => false,
+    };
+    Ok(format)
+}
+
+/// Whether the first statement of `b`, as [`statements`] splits it
+/// (past empty statements and `* ... ;` comments), starts `PROC FORMAT`
+/// or `FORMAT`. Nothing is copied.
+fn format_start(b: &[u8]) -> bool {
+    let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let skip_space = |mut i: usize| {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let word = |i: usize| {
+        let end = if b.get(i).is_some_and(|&c| c.is_ascii_alphabetic() || c == b'_') {
+            (i..b.len()).find(|&j| !word_char(b[j])).unwrap_or(b.len())
+        } else {
+            i
+        };
+        (&b[i..end], end)
+    };
+    let mut i = skip_space(0);
+    while let Some(&c) = b.get(i) {
+        match c {
+            b';' => i = skip_space(i + 1),
+            b'*' => i = skip_space((i..b.len()).find(|&j| b[j] == b';').map_or(b.len(), |j| j + 1)),
+            _ => break,
+        }
     }
+    let (first, next) = word(i);
+    if first.eq_ignore_ascii_case(b"FORMAT") {
+        return true;
+    }
+    first.eq_ignore_ascii_case(b"PROC") && word(skip_space(next)).0.eq_ignore_ascii_case(b"FORMAT")
 }
 
 /// The token starting at `b[i]` and the index after it.
@@ -1148,6 +1268,7 @@ fn parse_setup(
         if items.is_empty() {
             items = more;
         } else {
+            items.try_reserve(more.len()).map_err(|_| Error::invalid(NO_ROOM))?;
             items.extend(more);
         }
     }
@@ -1173,7 +1294,27 @@ fn parse_setup(
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
+    // The step's state before a block comment read as code: what follows
+    // the comment is in the step it interrupted, as SAS, which never
+    // reads it, would have it.
+    let mut before_comment: Option<[bool; 6]> = None;
+    // The block comment being read as code, by its file and where it
+    // ends.
+    let mut block: Option<(Option<usize>, usize)> = None;
     for item in &items {
+        let comment = match item {
+            Item::Statement(st) => st.comment.map(|end| (st.loc.file, end)),
+            Item::Comment(_) => None,
+        };
+        if comment != block {
+            if let Some(state) = before_comment.take() {
+                [in_format, in_data, in_other_proc, step_input, after_delete, held] = state;
+            }
+            if comment.is_some() {
+                before_comment = Some([in_format, in_data, in_other_proc, step_input, after_delete, held]);
+            }
+            block = comment;
+        }
         let st = match item {
             Item::Statement(st) => st,
             // A comment changes no state, so `ELSE INPUT` still follows
@@ -1215,6 +1356,15 @@ fn parse_setup(
                 continue;
             }
             "DATA" => {
+                // A second step's columns and IF statements join the
+                // first's, where SAS would make a second data set.
+                if saw_input {
+                    warn(
+                        warnings,
+                        WarningKind::SkippedStatement,
+                        format!("{}: a DATA step after an INPUT is read as part of the steps before it, as one data set", st.loc),
+                    );
+                }
                 // Data set options, such as `DATA x(KEEP=A);`, would
                 // change the columns; they are not read.
                 if st.toks.iter().any(|t| t.is_sym("(")) {
@@ -1299,7 +1449,12 @@ fn parse_setup(
         }
     }
     // The last FORMAT to name a variable decides its labels, as in SAS.
-    for (loc, name, fmt) in formats {
+    for (loc, name, mut fmt) in formats {
+        // A format's name cannot end in a digit, so `yn8.` is `yn` with a
+        // width of 8, unless the setup defines `yn8` itself.
+        if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
+            f.truncate(f.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+        }
         match layout.find(&name) {
             Some(k) => layout.vars[k].format = fmt,
             // A name that loses a format it never had loses nothing.
@@ -1464,7 +1619,7 @@ fn missing_rule(st: &Statement) -> bool {
     if !t[0].is_word("IF") {
         return false;
     }
-    let Some(then) = t.iter().position(|x| x.is_word("THEN")) else { return false };
+    let Some(then) = rule_then(t) else { return false };
     let missing = match &t[then + 1..] {
         [Tok::Word(_), eq, Tok::Missing(_)] => eq.is_sym("="),
         [Tok::Word(_), eq, Tok::Str(s)] => eq.is_sym("=") && s.trim_ascii().is_empty(),
@@ -1484,6 +1639,12 @@ fn missing_rule(st: &Statement) -> bool {
         }
 }
 
+/// Where a missing rule's THEN is: fourth from the end, before
+/// `name = value`, as a variable may be named THEN.
+fn rule_then(t: &[Tok]) -> Option<usize> {
+    t.len().checked_sub(4).filter(|&i| t[i].is_word("THEN"))
+}
+
 /// A missing rule as the live reader runs it: a recode when it has the
 /// recode form (an `OR` of `v = number` on the numeric `v` it sets), and
 /// otherwise an `IF cond THEN v = missing` that runs under every
@@ -1491,7 +1652,7 @@ fn missing_rule(st: &Statement) -> bool {
 /// [`parse_if`], it never fails.
 fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign, String> {
     let t = &st.toks;
-    let then = t.iter().position(|x| x.is_word("THEN")).unwrap();
+    let then = rule_then(t).unwrap();
     let (Tok::Word(name), value) = (&t[then + 1], &t[then + 3]) else { unreachable!() };
     let Some(target) = layout.find(name) else {
         return Err(format!("it sets {name}, which INPUT does not define"));
@@ -1895,6 +2056,13 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
                 }
                 i += 3;
             }
+            // A character format such as `$1.` or `$20.`.
+            (Tok::Sym(s), Some(Tok::Num(_))) if s == "$" => {
+                for n in names.drain(..) {
+                    each(n, Pair::Other);
+                }
+                i += 2 + t.get(i + 2).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
+            }
             (Tok::Num(_), _) => {
                 // A SAS format such as 8.2 or 5.
                 for n in names.drain(..) {
@@ -1928,12 +2096,14 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
         warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
         Ok(IfKind::Skipped)
     };
-    let Some(then) = t.iter().position(|x| x.is_word("THEN")) else {
-        return skip(warnings);
-    };
-    let mut p = CondParser::new(&t[1..then], layout);
-    let cond = match p.or() {
-        Ok(c) if p.i == p.t.len() => c,
+    // The condition is read first, and THEN is the word after it: a
+    // variable may be named THEN.
+    let mut p = CondParser::new(&t[1..], layout);
+    let parsed = p.or();
+    let then = 1 + p.i;
+    let cond = match parsed {
+        Ok(c) if t.get(then).is_some_and(|x| x.is_word("THEN")) => c,
+        _ if !t.iter().any(|x| x.is_word("THEN")) => return skip(warnings),
         _ => {
             if let Some(name) = p.unknown {
                 warn(warnings, WarningKind::UnknownName, format!("{}: IF names {name}, which INPUT does not define", st.loc));
@@ -2469,7 +2639,16 @@ impl Program {
         // Letters `Tagged` gives each variable, by code.
         let mut letters: Vec<Vec<(f64, u8)>> = vec![Vec::new(); n];
         if recodes == Recodes::Tagged {
-            let mut written: Vec<HashSet<u8>> = vec![HashSet::new(); n];
+            // Letters the variable's format labels are reserved too: a
+            // code given one would take that label's text as well.
+            let mut written: Vec<HashSet<u8>> = layout
+                .vars
+                .iter()
+                .map(|v| {
+                    let labels = v.format.as_ref().and_then(|f| layout.formats.get(f));
+                    labels.map_or_else(HashSet::new, |(_, l)| l.iter().map(|l| l.missing).filter(|&m| m > SYSTEM).collect())
+                })
+                .collect();
             let mut order: Vec<Vec<f64>> = vec![Vec::new(); n];
             // What an assignment adds to `written` and `order`.
             let add = |a: &Assign, written: &mut HashSet<u8>, order: &mut Vec<f64>| {
@@ -2758,13 +2937,16 @@ impl Program {
             let format = var.format.as_ref().and_then(|f| layout.formats.get(f).map(|o| (f, o)));
             // The codes recoded, each once: a record that one recode sends
             // to a letter (or `.`) is not changed by a later one, unless a
-            // statement in between assigns the variable.
+            // statement in between sets the variable to that code again.
             let mut recoded: Vec<(f64, u8)> = Vec::new();
             let mut done: HashSet<u64> = HashSet::new();
             for step in &self.steps[k] {
                 match step {
                     Step::Recode(r) => recoded.extend(r.codes.iter().filter(|&&(x, _)| done.insert(code_key(x)))),
-                    Step::Set { .. } => done.clear(),
+                    Step::Set { value: Const::Num(v), .. } => {
+                        done.remove(&code_key(*v));
+                    }
+                    Step::Set { .. } => {}
                 }
             }
             let key = format.map(|(f, _)| (f.clone(), recoded.iter().map(|&(x, m)| (code_key(x), m)).collect::<Vec<_>>()));

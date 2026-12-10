@@ -96,7 +96,9 @@ encoding option; a UTF-8 character cut by a column boundary becomes
 U+FFFD, with a warning. For a windows-1252 data file, the setup's text
 in conditions and assignments is encoded as windows-1252 before the
 read, since fields are compared byte by byte; text windows-1252 cannot
-hold is an error. String columns are decoded into owned text before writing (one
+hold is an error. A file that is not all UTF-8 but holds UTF-8
+characters past ASCII (one stray byte in a UTF-8 file) is warned
+about, as its UTF-8 text reads garbled. String columns are decoded into owned text before writing (one
 string variable in the nine files).
 
 ### Parsing the setup file
@@ -104,7 +106,8 @@ string variable in the nine files).
 A tokenizer that knows SAS comments (`/* */` anywhere, including inside
 statements; `*` at the start of a statement, up to `;`), single- and
 double-quoted strings with doubled quotes, and splits statements at `;`
-outside quotes. Tabs and CR are whitespace. Keywords and variable names
+outside quotes. Tabs and CR are whitespace; in a file with CR and no
+LF, each CR ends a line. Keywords and variable names
 match case-insensitively; names keep the case of their first `INPUT`
 spec.
 
@@ -115,7 +118,9 @@ Statements:
   a range (`1-5=`), `LOW`, `HIGH`, `OTHER` or non-integer key skips that
   entry with a warning. A `$` (character) format is skipped with a
   warning: Stata labels only numbers. A repeated key: the last wins.
-- `DATA [name];` begins the data step.
+- `DATA [name];` begins the data step. A second one, after an `INPUT`,
+  is read as part of the first, with a warning: SAS would make a second
+  data set.
 - `INFILE "path" options;` reads `LRECL=n` and `RECFM=F|V`; `MISSOVER`
   needs nothing (short lines read as blank). Other options are ignored.
   The path is ignored; the caller names the data file.
@@ -228,7 +233,9 @@ bytes is cut at a character boundary with a warning.
 - `"tagged"`: keep why a value is missing. Per variable, the codes its
   recodes send to `.` take the letters `.a`, `.b`, ... in the order the
   setup first names them, skipping letters the setup writes itself for
-  that variable; letters the setup writes are kept. So 98 and 99
+  that variable and letters its format labels (a code given `.a` would
+  otherwise take `.A`'s label text too); letters the setup writes are
+  kept. So 98 and 99
   recoded together become `.a` and `.b`, the mapping CDC's setup header
   suggests. The same letter can mean different things in different
   variables (1988Preg lists `97 Refused, 98 DK, 99 Not ascertained`; a

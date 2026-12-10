@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 
 use fixed_width::{missing, threads, FixedWidth, FixedWidthSetup, Recodes, StorageType, ValueLabel, ValueLabelSet};
 
@@ -127,29 +128,48 @@ unsafe fn guard(err: *mut c_char, err_len: usize, f: impl FnOnce() -> Result<(),
 }
 
 unsafe fn read_setups(setups: *const *const c_char, n: usize) -> Result<Vec<Vec<u8>>, String> {
-    slice(setups, n).iter().map(|&s| read_file(&c_str(s))).collect()
+    slice(setups, n).iter().map(|&s| read_file(&c_path(s))).collect()
+}
+
+/// A path from init.c: the native bytes on Unix, which name the file in
+/// any locale; UTF-8 on Windows.
+unsafe fn c_path(p: *const c_char) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if p.is_null() {
+            return PathBuf::new();
+        }
+        PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr(p).to_bytes()))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(c_str(p))
+    }
 }
 
 /// A file's bytes. Only a regular file is read: a FIFO or a device
 /// such as /dev/zero would block R, or fill its memory.
-fn read_file(p: &str) -> Result<Vec<u8>, String> {
+fn read_file(p: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let err = |e: std::io::Error| format!("{p}: {e}");
+    let shown = p.to_string_lossy();
+    let p_text = shown.as_ref();
+    let err = |e: std::io::Error| format!("{p_text}: {e}");
     // Checked before opening, as opening a FIFO blocks, and again on the
     // file opened, in case the path changed in between.
     if !std::fs::metadata(p).map_err(err)?.is_file() {
-        return Err(format!("{p}: not a regular file"));
+        return Err(format!("{p_text}: not a regular file"));
     }
     let mut f = open(p).map_err(err)?;
     let meta = f.metadata().map_err(err)?;
     if !meta.is_file() {
-        return Err(format!("{p}: not a regular file"));
+        return Err(format!("{p_text}: not a regular file"));
     }
     // Reserved fallibly: a file larger than memory is an error in R,
     // rather than an abort that takes R down with it.
     let mut bytes = Vec::new();
-    let size = usize::try_from(meta.len()).map_err(|_| format!("{p}: too large to read"))?;
-    bytes.try_reserve_exact(size).map_err(|_| format!("{p}: its {size} bytes do not fit in memory"))?;
+    let size = usize::try_from(meta.len()).map_err(|_| format!("{p_text}: too large to read"))?;
+    bytes.try_reserve_exact(size).map_err(|_| format!("{p_text}: its {size} bytes do not fit in memory"))?;
     f.read_to_end(&mut bytes).map_err(err)?;
     Ok(bytes)
 }
@@ -158,7 +178,7 @@ fn read_file(p: &str) -> Result<Vec<u8>, String> {
 /// blocking: a path swapped for a FIFO after the check above would
 /// otherwise block the open until something writes to it. A regular
 /// file reads the same either way.
-fn open(p: &str) -> std::io::Result<std::fs::File> {
+fn open(p: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     const NONBLOCK: Option<i32> = Some(0x0004);
     #[cfg(all(
@@ -247,7 +267,7 @@ pub unsafe extern "C" fn datparser_read(
         let recodes = c_str(recodes);
         let mode = Recodes::from_name(&recodes)
             .ok_or_else(|| format!("recodes must be \"setup\", \"tagged\" or \"none\", not \"{recodes}\""))?;
-        let data = read_file(&c_str(data))?;
+        let data = read_file(&c_path(data))?;
         let cols: Vec<usize> = slice(cols, ncols)
             .iter()
             .map(|&c| usize::try_from(c).map_err(|_| "negative column index".to_string()))

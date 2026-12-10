@@ -166,8 +166,8 @@ read_fixed_width <- function(file, setup, recodes = c("setup", "tagged", "none")
   if (!is.numeric(n_max) || length(n_max) != 1 || is.na(n_max) || n_max < 0) stop("n_max must be a number >= 0")
   if (!rlang::is_bool(factors)) stop("factors must be TRUE or FALSE")
   if (!rlang::is_bool(warn_extended_missing)) stop("warn_extended_missing must be TRUE or FALSE")
-  file <- normalizePath(file, mustWork = TRUE)
-  setup <- normalizePath(setup, mustWork = TRUE)
+  file <- existing_path(file)
+  setup <- existing_path(setup)
   # Under recodes = "none" no commented statement is even classified.
   parsed <- .Call(C_fw_setup, setup, commented_formats, include_commented_recodes && recodes != "none")
   names <- .Call(C_fw_names, parsed)
@@ -207,7 +207,18 @@ select_columns <- function(select, names) {
   # Columns are chosen before they are read, so there are only names:
   # a predicate such as where(is.numeric) would test positions, not
   # values, and is an error.
-  unname(tidyselect::eval_select(select, stats::setNames(as.list(cols), names), allow_predicates = FALSE))
+  # Each column once, by its own name, as haven gives them.
+  unique(unname(tidyselect::eval_select(select, stats::setNames(as.list(cols), names), allow_predicates = FALSE)))
+}
+
+# `paths`, made absolute; an error naming the first that does not exist,
+# with its control characters escaped so that it prints as written.
+existing_path <- function(paths) {
+  missing <- !file.exists(paths)
+  if (any(missing)) {
+    stop("no such file: ", encodeString(paths[missing][1], quote = '"'), call. = FALSE)
+  }
+  normalizePath(paths, mustWork = TRUE)
 }
 
 # A factor from a labelled integer or double column: levels in order of

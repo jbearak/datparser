@@ -197,3 +197,42 @@ test_that("factors keep apart values that print alike with 15 digits", {
   x <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]], factors = TRUE))$X
   expect_identical(as.integer(x), 2:4)
 })
+
+test_that("a column selected twice is read once, by its name", {
+  # It came back twice, both named X, which dplyr refuses.
+  f <- hostile_files("DATA; INPUT X 1 Y 2;", "12")
+  df <- read_fixed_width(f[["data"]], f[["setup"]], col_select = c(First = X, Second = X))
+  expect_identical(names(df), "X")
+})
+
+test_that("a missing file's name is printed with its control characters escaped", {
+  f <- hostile_files("DATA; INPUT X 1;", "1")
+  for (args in list(list("no\nsuch\033[31m", f[["setup"]]), list(f[["data"]], "no\nsuch\033[31m"))) {
+    e <- tryCatch(do.call(read_fixed_width, args), error = identity)
+    expect_s3_class(e, "error")
+    expect_false(grepl("[[:cntrl:]]", conditionMessage(e)))
+    expect_match(conditionMessage(e), "no such file: \"no\\nsuch\\033[31m\"", fixed = TRUE)
+  }
+})
+
+test_that("a file with a non-ASCII name is read in a C locale, not a file named like its bytes", {
+  # The path went to the reader as UTF-8, which a C locale gave as
+  # d_<c3><a9>.dat, so that file was read instead.
+  skip_on_os("windows")
+  skip_if_not(l10n_info()$`UTF-8`, "the session is not UTF-8")
+  f <- hostile_files("DATA; INPUT A 1;", "1")
+  dir <- dirname(f[["data"]])
+  writeLines("1", file.path(dir, "d_é.dat"))
+  writeLines("9", file.path(dir, "d_<c3><a9>.dat"))
+  writeLines("8", file.path(dir, "d_<U+00E9>.dat"))
+  old <- Sys.getenv("LC_ALL", unset = NA)
+  Sys.setenv(LC_ALL = "C")
+  on.exit(if (is.na(old)) Sys.unsetenv("LC_ALL") else Sys.setenv(LC_ALL = old))
+  out <- fresh_r(sprintf(
+    'p <- list.files(%s, pattern = "^d_", full.names = TRUE)
+     p <- p[!grepl("<", p, fixed = TRUE)]
+     cat("read", datparser::read_fixed_width(p, %s)$A, "\n")',
+    encodeString(dir, quote = '"'), encodeString(f[["setup"]], quote = '"')
+  ))
+  expect_true(any(out == "read 1 "), info = paste(out, collapse = "\n"))
+})

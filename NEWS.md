@@ -2,6 +2,41 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* `FORMAT B yn8.` gives `B` the labels of `VALUE yn`, as SAS reads a
+  width after the name; `B` lost them without a word.
+* A setup or data file that is UTF-8 apart from a few other bytes is
+  warned about: the whole file is read as Windows-1252, so one stray
+  byte in a comment made `IF S = 'é'` match nothing, and UTF-8 labels
+  came out garbled.
+* A file whose name is not ASCII is read in a C or other non-UTF-8
+  locale; a file named like the name's bytes, such as `d_<c3><a9>.dat`,
+  was read instead.
+* A data file with 1,000 warnings leaves room for the setup's: a
+  skipped statement was not listed.
+* A `DATA` statement after an `INPUT` gets a warning: every DATA step
+  is read into one data set, so a second step's columns and `IF`
+  statements joined the first's, and the first's `DELETE` dropped its
+  rows, without a word.
+* A commented `PROC FORMAT` step read as code inside a DATA step no
+  longer ends the step: the `IF` statements after it were skipped, so
+  `commented_formats = TRUE` changed values.
+* A variable may be named `THEN`: `IF THEN = 1 THEN X = 8;` was skipped,
+  and a commented recode of it was ignored without a word.
+* A code that a later statement sets some other number keeps its one
+  label: `IF X = 2 THEN X = 3` between two recodes of 9 gave 9's label to
+  a letter no value can take.
+* With `recodes = "tagged"`, a code recoded to `.` skips the letters its
+  format labels: with `.A = 'not asked'`, code 9 took `.a`, labelled
+  "not asked / refused".
+* `FORMAT S $1.` is read as a character format; it was an error.
+* A setup whose lines end in CR alone reads as one with LF: a value
+  label with stray quotes ran into the next line's label.
+* `col_select` naming a column twice, as in `c(First = X, Second = X)`,
+  gives it once by its own name, as haven does; it gave two columns
+  named `X`.
+* A missing `file` or `setup` path is named with its control characters
+  escaped.
+
 * In a Windows-1252 data file, the setup's text in conditions and
   assignments is taken as Windows-1252: `IF S = 'é'` matched no field,
   and an assigned `'é'` came out as `Ã©`. Text that Windows-1252 cannot
@@ -75,8 +110,9 @@
   without a word.
 * A data file of millions of short lines, or a setup of millions of
   short statements or empty comments, takes far less memory: about 24
-  bytes per record rather than 50, and 66 per byte of such a setup
-  rather than up to 186.
+  bytes per record rather than 50, and up to about 95 per byte of such
+  a setup rather than up to 186. A setup of so many tokens that they do
+  not fit in memory is an error rather than an abort that takes R down.
 * A data or setup file whose bytes cannot be held in memory is an
   error rather than an abort that takes R down.
 * Messages escape the characters that show as nothing or break a line
