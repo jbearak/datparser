@@ -1513,6 +1513,20 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let rules: Vec<String> = (1..=n).map(|i| format!("/* IF Z{i} = 9 THEN Z{i} = .; */")).collect();
     let g = read_commented(&format!("DATA; INPUT {};\n{}", specs.join(" "), rules.join("\n")), "9\n", Recodes::Setup);
     assert_eq!(g.nums(&format!("Z{n}")), [Err(M)]);
+    // recodes = "tagged" read a shared VALUE list's labels once per
+    // variable given it, even for a column not read.
+    let n = 5_000;
+    let values: Vec<String> = (1..=100_000).map(|i| format!("{i}='a'")).collect();
+    let names: Vec<String> = (1..=n).map(|i| format!("V{i}")).collect();
+    let setup = format!(
+        "PROC FORMAT; VALUE f {} .a='x'; DATA; INPUT {}; FORMAT {} f.; IF V1 = 9 THEN V1 = .;",
+        values.join(" "),
+        names.iter().map(|v| format!("{v} 1")).collect::<Vec<_>>().join(" "),
+        names.join(" ")
+    );
+    let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], false).unwrap();
+    let (fw, _) = FixedWidth::read(parsed, b"9\n"[..].into(), Recodes::Tagged, Some(&[0])).unwrap();
+    assert_eq!(fw.value_labels(0).unwrap().labels.len(), 100_001);
 }
 
 #[test]

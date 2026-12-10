@@ -2641,12 +2641,21 @@ impl Program {
         if recodes == Recodes::Tagged {
             // Letters the variable's format labels are reserved too: a
             // code given one would take that label's text as well.
+            // Each format's labels are read once, not once per variable
+            // given it: many variables sharing a long VALUE list took
+            // time quadratic in the setup's size.
+            let mut by_format: HashMap<&str, HashSet<u8>> = HashMap::new();
             let mut written: Vec<HashSet<u8>> = layout
                 .vars
                 .iter()
                 .map(|v| {
-                    let labels = v.format.as_ref().and_then(|f| layout.formats.get(f));
-                    labels.map_or_else(HashSet::new, |(_, l)| l.iter().map(|l| l.missing).filter(|&m| m > SYSTEM).collect())
+                    let Some((f, (_, l))) = v.format.as_ref().and_then(|f| layout.formats.get_key_value(f)) else {
+                        return HashSet::new();
+                    };
+                    by_format
+                        .entry(f.as_str())
+                        .or_insert_with(|| l.iter().map(|l| l.missing).filter(|&m| m > SYSTEM).collect())
+                        .clone()
                 })
                 .collect();
             let mut order: Vec<Vec<f64>> = vec![Vec::new(); n];
