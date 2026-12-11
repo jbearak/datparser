@@ -356,7 +356,7 @@ test_that("INFILE, FILENAME and OPTIONS settings that change the records read wa
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "RECFM=N")
   f <- hostile_files(c("FILENAME waves ('w1.dat' 'w2.dat');", "DATA; INFILE waves; INPUT X 1;"), "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
-  f <- hostile_files(c("FILENAME waves DISK ('w1.dat' 'w2.dat');", "DATA; INFILE waves; INPUT X 1;"), "1")
+  f <- hostile_files(c("FILENAME waves DISK ('w1.dat' 'w2.dat');", "FILENAME waves LIST;", "DATA; INFILE waves; INPUT X 1;"), "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
   # A FILENAME after it names one file again.
   f <- hostile_files(c("FILENAME w ('w1.dat' 'w2.dat');", "FILENAME w 'w3.dat';", "DATA; INFILE w; INPUT X 1;"), "1")

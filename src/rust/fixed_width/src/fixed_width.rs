@@ -1716,7 +1716,8 @@ fn parse_setup(
                 // reads both files, one after the other.
                 // A later FILENAME for `f` replaces the list. A device type,
                 // `FILENAME f DISK ('a.dat' 'b.dat')`, may come before it.
-                if let Some(Tok::Word(fileref)) = st.toks.get(1) {
+                // `FILENAME f LIST` only shows it.
+                if let (Some(Tok::Word(fileref)), false) = (st.toks.get(1), st.toks.get(2).is_some_and(|x| x.is_word("LIST"))) {
                     let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
                     let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
                     if st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1 {
