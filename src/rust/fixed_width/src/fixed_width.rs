@@ -387,18 +387,13 @@ impl<'d> FixedWidth<'d> {
         // DELETE that drops it. SAS's default FLOWOVER reads a short
         // record's missing fields from the next line.
         let lrecl_cut = |c: usize| program.layout.lrecl.map_or(c, |l| c.min(l));
-        let mut reach = Vec::with_capacity(n + 1);
-        reach.push(0);
-        for v in &program.layout.vars {
-            reach.push(reach[reach.len() - 1].max(v.cols.map_or(0, |(_, e)| e)));
-        }
         let mut short_dropped = 0usize;
         let kept: Vec<Rec> = records
             .into_iter()
             .filter(|r| match program.dropped_by(&data, r) {
                 None => true,
                 Some(i) => {
-                    if r.end - r.start < lrecl_cut(reach[program.layout.delete_reads[i]]) {
+                    if r.end - r.start < lrecl_cut(program.layout.delete_reads[i]) {
                         short_dropped += 1;
                     }
                     false
@@ -1302,9 +1297,11 @@ struct Layout {
     infile_name: String,
     /// Conditions under which a record is dropped.
     deletes: Vec<Cond>,
-    /// Per condition in `deletes`, the number of variables defined
-    /// before it: the fields read from a record it drops.
+    /// Per condition in `deletes`, the last column an `INPUT` before it
+    /// reads: a record it drops must reach that far.
     delete_reads: Vec<usize>,
+    /// The last column the `INPUT`s parsed so far read.
+    reach: usize,
     assigns: Vec<Assign>,
     /// Variables made by `INPUT(...)`, with the number of `assigns`
     /// before their statement.
@@ -1643,6 +1640,12 @@ fn parse_setup(
             // Read once every INPUT is: telling a label with stray quotes
             // from labels without `=` takes the variables' names.
             "LABEL" => label_statements.push(st),
+            // A string's LENGTH is skipped, but the bytes it gives
+            // numbers count.
+            "LENGTH" => {
+                length_bytes(st, &mut sizes);
+                warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
+            }
             "FORMAT" => {
                 let from = formats.len();
                 parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?;
@@ -2367,6 +2370,7 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
         if end > MAX_COLUMN {
             return Err(st.error(&format!("INPUT {name}: column {end} is past {MAX_COLUMN}, the last a record may have")));
         }
+        layout.reach = layout.reach.max(end);
         match layout.find(&name) {
             Some(k) => {
                 let var = &mut layout.vars[k];
@@ -2651,7 +2655,7 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     let action = &t[then + 1..];
     if action.len() == 1 && action[0].is_word("DELETE") {
         layout.deletes.push(cond);
-        layout.delete_reads.push(layout.vars.len());
+        layout.delete_reads.push(layout.reach);
         return Ok(IfKind::Delete);
     }
     let (name, value) = match action {

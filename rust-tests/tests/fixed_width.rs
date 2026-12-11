@@ -2203,6 +2203,12 @@ fn a_short_record_deleted_after_its_fields_are_read_warns() {
     let g = read("DATA; INPUT T 1 @; IF T=1 THEN DELETE; ELSE INPUT X 2-5;", "1\n21234\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
     assert_eq!(g.nums("X"), [Ok(1234.0)]);
+    // The columns read before the DELETE count, not where a variable is
+    // read last.
+    let g = read("DATA; INPUT ID 1 X 2 @; IF ID=1 THEN DELETE; ELSE INPUT X 2-5;", "12\n21234\n", Recodes::Setup);
+    assert!(!g.kinds().contains(&WarningKind::ShortRecords), "{:?}", g.warnings);
+    let g = read("DATA; INPUT ID 1 X 2-5 @; IF ID=1 THEN DELETE; ELSE INPUT X 2;", "12\n22\n", Recodes::Setup);
+    assert!(g.kinds().contains(&WarningKind::ShortRecords), "{:?}", g.warnings);
 }
 
 #[test]
@@ -2237,6 +2243,11 @@ fn a_number_that_a_short_length_would_round_warns() {
     let g = read("DATA; LENGTH X 3; INPUT X 1-4;", "8193\n8192\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(8193.0), Ok(8192.0)]);
     assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes LENGTH gives")), "{:?}", g.warnings);
+    // Also in a LENGTH that gives a string's length too.
+    for setup in ["DATA; INPUT S $ 5 X 1-4; LENGTH S $ 2 X 3;", "DATA; INPUT S $ 5 X 1-4; LENGTH S $ 2 DEFAULT=3;"] {
+        let g = read(setup, "8193a\n", Recodes::Setup);
+        assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes")), "{setup}: {:?}", g.warnings);
+    }
     let g = read("DATA; INPUT X 1-4; LENGTH DEFAULT=3;", "8193\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes")), "{:?}", g.warnings);
     // Values that fit, as CDC's codes do, say nothing.
