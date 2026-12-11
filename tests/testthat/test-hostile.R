@@ -324,7 +324,11 @@ test_that("LABEL's names without = before INPUT take FORMAT's lists, and names I
   expect_identical(attr(df$B, "labels"), c(Yes = 1))
   expect_identical(attr(df$B, "label"), "Second")
   expect_identical(attr(df$A, "label"), "First")
-  for (setup in c("DATA; LENGTH C 8; LABEL C='Third'; INPUT A 1;", "DATA; LABEL C='Third'; LENGTH C 8; INPUT A 1;")) {
+  setups <- c(
+    "DATA; LENGTH C 8; LABEL C='Third'; INPUT A 1;", "DATA; LABEL C='Third'; LENGTH C 8; INPUT A 1;",
+    "DATA; LABEL C='Third'; FORMAT C 8.; INPUT A 1;", "DATA; FORMAT C 8.; LABEL C='Third'; INPUT A 1;"
+  )
+  for (setup in setups) {
     f <- hostile_files(setup, "1")
     df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
     expect_length(grep("names C", attr(df, "warnings")), 1)

@@ -1983,7 +1983,10 @@ fn parse_setup(
         warn(warnings, WarningKind::SkippedStatement, message);
     }
     overlaps(&layout, warnings);
-    length_order(&layout, &lengths, warnings);
+    // Names INPUT never defines that a LENGTH, FORMAT or LABEL warned
+    // about, in lower case: each is warned about once.
+    let mut warned: HashSet<String> = HashSet::new();
+    length_order(&layout, &lengths, &mut warned, warnings);
     // The last LENGTH to name a number decides; DEFAULT= gives the rest.
     let default = sizes.iter().rev().find(|s| s.0.is_none()).map(|s| s.1);
     let named: HashMap<&str, usize> = sizes.iter().filter_map(|(n, b)| n.as_deref().map(|n| (n, *b))).collect();
@@ -2002,14 +2005,11 @@ fn parse_setup(
     for st in label_statements {
         parse_label(st, st.src(texts), &layout, false, &mut labels)?;
     }
-    // Names LENGTH or FORMAT gave before INPUT, which `length_order` warns
-    // about if INPUT never defines them.
-    let length_named: HashSet<String> = lengths.iter().filter(|n| n.3 != "LABEL").map(|n| n.1.to_ascii_lowercase()).collect();
     for (loc, name, text) in labels {
         match layout.find(&name) {
             // A blank label takes the label away, as in SAS.
             Some(k) => layout.vars[k].label = if text.bytes().all(|b| b == b' ') { String::new() } else { text },
-            None if length_named.contains(&name.to_ascii_lowercase()) => {}
+            None if !warned.insert(name.to_ascii_lowercase()) => {}
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: LABEL names {name}, which INPUT does not define")),
         }
     }
@@ -2037,7 +2037,6 @@ fn parse_setup(
             format_at.entry(k).or_insert(i);
         }
     }
-    let format_named: HashSet<String> = lengths.iter().filter(|n| n.3 == "FORMAT").map(|n| n.1.to_ascii_lowercase()).collect();
     for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
@@ -2064,8 +2063,8 @@ fn parse_setup(
             Some(k) if decided[k] => {}
             Some(k) => (layout.vars[k].format, decided[k]) = (fmt, true),
             // A name that loses a format it never had loses nothing; one
-            // the step's FORMAT names is warned about with LENGTH's.
-            None if fmt.is_none() || format_named.contains(&name.to_ascii_lowercase()) => {}
+            // already warned about is not warned about again.
+            None if fmt.is_none() || !warned.insert(name.to_ascii_lowercase()) => {}
             None => unknown.push(format!("{loc}: FORMAT names {name}, which INPUT does not define")),
         }
     }
@@ -2081,16 +2080,15 @@ fn parse_setup(
 /// `INPUT` defines them: one `INPUT` never defines is a column of `.` in SAS, missing here; and
 /// SAS orders the columns as they are first named, here as `INPUT`
 /// defines them.
-fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidthWarning>) {
+fn length_order(layout: &Layout, lengths: &[Named], warned: &mut HashSet<String>, warnings: &mut Vec<FixedWidthWarning>) {
     let mut placed = vec![false; layout.vars.len()];
     let mut sas: Vec<usize> = Vec::new();
     let mut next = 0;
     // Each name is warned about once. LABEL's are warned about where the
     // labels are read, which knows the words that are not names.
-    let mut unknown: HashSet<String> = HashSet::new();
     for (loc, name, defined, what) in lengths {
         let Some(k) = layout.find(name) else {
-            if *what != "LABEL" && unknown.insert(name.to_ascii_lowercase()) {
+            if *what != "LABEL" && warned.insert(name.to_ascii_lowercase()) {
                 let message = format!("{loc}: {what} names {name}, which INPUT does not define; SAS would make it a column of missing values");
                 warn(warnings, WarningKind::UnknownName, message);
             }
