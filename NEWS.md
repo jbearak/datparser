@@ -2,6 +2,29 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A `LABEL` before `INPUT` no longer silences the warning that a
+  character `FORMAT` after it, such as `$CHAR1.`, sets the string's
+  length in SAS: `LABEL S='Code'; FORMAT S $CHAR1.; INPUT S $ 1-2;`
+  read `AB` where SAS keeps `A`, without a word.
+* An `INFILE` option the reader does not know, such as `STOPOVER`, and
+  a `RECFM` other than `F`, `FB`, `V`, `VB` or `D` warn. `MISSOVER`,
+  `TRUNCOVER`, `PAD`, `END=` and the like stay silent.
+* `INFILE ... RECFM=N` is an error. It read the stream of bytes as
+  lines, so a file of 512 bytes without line breaks read through
+  `LRECL=256` gave one row, not two.
+* An `INFILE` naming a fileref that `FILENAME` gives a list of files,
+  `FILENAME f ('a.dat' 'b.dat')`, is an error. SAS reads every file in
+  the list; only `file` was read.
+* `OPTIONS LRECL=` warns when no `INFILE` gives `LRECL`. SAS cuts the
+  records at it; every byte was read.
+* With `MULTILABEL`, a value that `VALUE` gives two labels keeps the
+  first, the one SAS shows. It kept the last.
+* A `VALUE` option other than `MULTILABEL`, `NOTSORTED`, `DEFAULT=`,
+  `MIN=` and `MAX=`, such as `FUZZ=`, warns. With `FUZZ=.2`, SAS labels
+  2.1 with 2's label; here only 2 has it.
+* A text that `IF` assigns warns when the string's length cuts it to
+  end in a tab: `S = 'A<tab>B'` makes a two-column `S` `A<tab>`, which
+  the reader compares as `A`.
 * A `LABEL` in the DATA step that names a variable before `INPUT`
   defines it counts as defining it, as `LENGTH` and `FORMAT` do, so a
   `FORMAT _NUMERIC_` or `_ALL_` after it gives that variable its value

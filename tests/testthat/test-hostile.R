@@ -334,3 +334,66 @@ test_that("LABEL's names without = before INPUT take FORMAT's lists, and names I
     expect_length(grep("names C", attr(df, "warnings")), 1)
   }
 })
+
+test_that("a LABEL before INPUT keeps the warning for a character FORMAT's length", {
+  f <- hostile_files("DATA survey; LABEL S='Code'; FORMAT S $CHAR1.; INPUT S $ 1-2;", "AB")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "S's length", class = "datparser_fixed_width_warning")
+  f <- hostile_files("DATA; LENGTH S $ 2; LABEL S='Code'; FORMAT S $CHAR1.; INPUT S $ 1-2;", "AB")
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_length(grep("S's length", attr(df, "warnings")), 0)
+})
+
+test_that("INFILE, FILENAME and OPTIONS settings that change the records read warn or are refused", {
+  f <- hostile_files("DATA; INFILE 'x' DLM='09'x STOPOVER; INPUT S $ 1-2;", "AB")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "STOPOVER ignored", class = "datparser_fixed_width_warning")
+  # The options CDC's setups use stay silent.
+  f <- hostile_files("DATA; INFILE \"c:\\x.dat\" missover recfm=f lrecl=2 END=eof; INPUT S $ 1-2;", charToRaw("ABCD"))
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(df$S, c("AB", "CD"))
+  f <- hostile_files("DATA; INFILE 'x' RECFM=U; INPUT S $ 1-2;", "AB")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "RECFM=U is read as lines", class = "datparser_fixed_width_warning")
+  f <- hostile_files("DATA; INFILE 'x' RECFM=N LRECL=4; INPUT S $ 1-4;", charToRaw("AAAABBBB"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "RECFM=N")
+  f <- hostile_files(c("FILENAME waves ('w1.dat' 'w2.dat');", "DATA; INFILE waves; INPUT X 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  f <- hostile_files(c("FILENAME waves DISK ('w1.dat' 'w2.dat');", "FILENAME waves LIST;", "DATA; INFILE waves; INPUT X 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  # A FILENAME after it names one file again.
+  f <- hostile_files(c("FILENAME w ('w1.dat' 'w2.dat');", "FILENAME w 'w3.dat';", "DATA; INFILE w; INPUT X 1;"), "1")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+  # A member of concatenated directories is one file.
+  f <- hostile_files(c("FILENAME d ('dir1' 'dir2');", "DATA; INFILE d('x.dat'); INPUT X 1;"), "1")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+  f <- hostile_files(c("OPTIONS LRECL=1;", "DATA; INFILE 'r.dat' TRUNCOVER; INPUT S $ 1-2;"), "AB")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "OPTIONS' LRECL is ignored", class = "datparser_fixed_width_warning")
+  f <- hostile_files(c("OPTIONS LRECL=32767 NOCENTER;", "DATA; INFILE 'x' LRECL=4; INPUT X 1;"), "1")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+})
+
+test_that("VALUE options: MULTILABEL keeps the first label, and FUZZ= warns", {
+  setup <- c("PROC FORMAT; VALUE g (MULTILABEL) 1='Adult' 1='All'; RUN;", "DATA; INPUT X 1; FORMAT X g.;")
+  f <- hostile_files(setup, "1")
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Adult = 1))
+  setup <- c("PROC FORMAT; VALUE g (NOTSORTED DEFAULT=10) 1='Adult' 1='All'; RUN;", "DATA; INPUT X 1; FORMAT X g.;")
+  f <- hostile_files(setup, "1")
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(All = 1))
+  setup <- c("PROC FORMAT; VALUE score (FUZZ=.2) 2='Medium'; RUN;", "DATA; INPUT X 1-3; FORMAT X score.;")
+  f <- hostile_files(setup, "2.1")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "ignored its FUZZ", class = "datparser_fixed_width_warning")
+})
+
+test_that("an assigned text that the string's length cuts to end in a tab warns", {
+  f <- hostile_files(c("DATA; INPUT S $ 1-2;", "IF S='XX' THEN S='A\tB';", "IF S='A' THEN S='ZZ';"), "XX")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "cuts to end in a tab", class = "datparser_fixed_width_warning")
+  # Cut as Windows-1252 data, a byte for each character.
+  f <- hostile_files(c("DATA; INPUT S $ 1-3;", "IF S='XXX' THEN S='A\u00e9\tB';"), as.raw(c(0x58, 0x58, 0x58, 0xe9, 0x0a)))
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "cuts to end in a tab", class = "datparser_fixed_width_warning")
+  # UTF-8 data cut it before the character, to `Aé`.
+  f <- hostile_files(c("DATA; INPUT S $ 1-3;", "IF S='XXX' THEN S='A\u00e9\tB';"), "XXX")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  f <- hostile_files(c("DATA; INPUT S $ 1-3;", "IF S='XXX' THEN S='A\tB';"), "XXX")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  # A compared text is not cut.
+  f <- hostile_files(c("DATA; INPUT S $ 1-2 T $ 3;", "IF S='A\tB' THEN T='Z';"), "XXX")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+})

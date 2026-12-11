@@ -408,7 +408,7 @@ impl<'d> FixedWidth<'d> {
                 warn(&mut data_warnings, WarningKind::NotAllUtf8, message);
             }
         }
-        layout.fit_text(utf8);
+        layout.fit_text(utf8, &mut warnings);
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
         // each wanted variable of each kept record.
@@ -1470,6 +1470,9 @@ struct Layout {
     /// The file the first `INFILE` names: its quoted path, or its
     /// fileref in upper case.
     infile_name: String,
+    /// Filerefs, in upper case, that a `FILENAME` gives a list of files:
+    /// SAS reads them one after another.
+    concatenated: HashSet<String>,
     /// Conditions under which a record is dropped.
     deletes: Vec<Cond>,
     /// Per condition in `deletes`, the last column an `INPUT` before it
@@ -1526,7 +1529,8 @@ impl Layout {
     /// columns' count, as SAS does: after `S = 'AB'` a one-column `S` is
     /// `'A'`. Text from a UTF-8 file is cut before a character that
     /// would not fit whole.
-    fn fit_text(&mut self, utf8: bool) {
+    /// A text cut to end in a tab warns, as the tab is then dropped.
+    fn fit_text(&mut self, utf8: bool, warnings: &mut Vec<FixedWidthWarning>) {
         for a in &mut self.assigns {
             let (Const::Str(s), Some((start, end))) = (&mut a.value, self.vars[a.target].cols) else { continue };
             let mut w = end - start + 1;
@@ -1538,6 +1542,10 @@ impl Layout {
                 w -= 1;
             }
             s.truncate(w);
+            if a.comment.is_none() && s.iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ') {
+                let message = format!("{}: IF assigns a text that the string's length cuts to end in a tab or other white space that is not a blank, which is then dropped; SAS keeps it", a.loc);
+                warn(warnings, WarningKind::SkippedStatement, message);
+            }
         }
     }
 
@@ -1606,6 +1614,11 @@ fn parse_setup(
     // The names in `lengths`, in lower case: searching `lengths` itself
     // for each FORMAT name took time quadratic in the setup's size.
     let mut length_seen: HashSet<String> = HashSet::new();
+    // The names in `length_seen` that only a LABEL has named so far: a
+    // character FORMAT after it still sets the string's length.
+    let mut label_only: HashSet<String> = HashSet::new();
+    // Where `OPTIONS LRECL=` first appears.
+    let mut options_lrecl: Option<Loc> = None;
     // The names a string's LENGTH in the step gave, in lower case: a
     // FORMAT after it does not set their length.
     let mut text_lengths: HashSet<String> = HashSet::new();
@@ -1699,6 +1712,20 @@ fn parse_setup(
                     );
                     warn(warnings, WarningKind::SkippedStatement, message);
                 }
+                // `FILENAME f ('a.dat' 'b.dat')`: an INFILE naming `f`
+                // reads both files, one after the other.
+                // A later FILENAME for `f` replaces the list. A device type,
+                // `FILENAME f DISK ('a.dat' 'b.dat')`, may come before it.
+                // `FILENAME f LIST` only shows it.
+                if let (Some(Tok::Word(fileref)), false) = (st.toks.get(1), st.toks.get(2).is_some_and(|x| x.is_word("LIST"))) {
+                    let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
+                    let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
+                    if st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1 {
+                        layout.concatenated.insert(fileref.to_ascii_uppercase());
+                    } else {
+                        layout.concatenated.remove(&fileref.to_ascii_uppercase());
+                    }
+                }
                 continue;
             }
             // Options that choose which records are read would apply to
@@ -1708,6 +1735,11 @@ fn parse_setup(
                 if st.toks.windows(2).any(option) {
                     let message = format!("{}: OPTIONS' OBS and FIRSTOBS are ignored; every record is read", st.loc);
                     warn(warnings, WarningKind::SkippedStatement, message);
+                }
+                // The record length of an INFILE that gives none: warned
+                // about once every INFILE is read.
+                if options_lrecl.is_none() && st.toks.windows(2).any(|w| w[0].is_word("LRECL") && w[1].is_sym("=")) {
+                    options_lrecl = Some(st.loc);
                 }
                 continue;
             }
@@ -1719,7 +1751,11 @@ fn parse_setup(
                 if in_data {
                     let from = lengths.len();
                     length_names(st, &layout, &mut lengths);
-                    length_seen.extend(lengths[from..].iter().map(|n| n.1.to_ascii_lowercase()));
+                    for n in &lengths[from..] {
+                        let lower = n.1.to_ascii_lowercase();
+                        label_only.remove(&lower);
+                        length_seen.insert(lower);
+                    }
                     length_bytes(st, &mut sizes);
                     // Only the names written get the length, so a value
                     // of a name inside a list that SAS would store less
@@ -1910,8 +1946,10 @@ fn parse_setup(
                     let mut found = Vec::new();
                     let _ = parse_label(st, st.src(texts), &layout, true, &mut found);
                     for (_, name, _) in found {
-                        if layout.find(&name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
+                        let lower = name.to_ascii_lowercase();
+                        if layout.find(&name).is_none() && length_seen.insert(lower.clone()) {
                             lengths.push((st.loc, name, layout.vars.len(), "LABEL"));
+                            label_only.insert(lower);
                         }
                     }
                 }
@@ -1941,8 +1979,15 @@ fn parse_setup(
                     for ((loc, name, _, _), &is_text) in formats[from..].iter().zip(&text) {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
                         let lower = name.to_ascii_lowercase();
-                        if !list && layout.find(name).is_none() && length_seen.insert(lower.clone()) {
+                        if list || layout.find(name).is_some() {
+                            continue;
+                        }
+                        let first = length_seen.insert(lower.clone());
+                        if first {
                             lengths.push((*loc, name.clone(), layout.vars.len(), "FORMAT"));
+                        }
+                        // A LABEL before it sets no length: this FORMAT does.
+                        if first || label_only.remove(&lower) {
                             // A character format that first defines a
                             // string sets its length in SAS: `$CHAR1.` makes
                             // `S` one byte, though INPUT reads two columns.
@@ -1983,6 +2028,10 @@ fn parse_setup(
         warn(warnings, WarningKind::SkippedStatement, message);
     }
     overlaps(&layout, warnings);
+    if let (Some(loc), None) = (options_lrecl, layout.lrecl) {
+        let message = format!("{loc}: OPTIONS' LRECL is ignored; with no LRECL on INFILE, every byte of a record is read");
+        warn(warnings, WarningKind::SkippedStatement, message);
+    }
     // Names INPUT never defines that a LENGTH, FORMAT or LABEL warned
     // about, in lower case: each is warned about once.
     let mut warned: HashSet<String> = HashSet::new();
@@ -2141,6 +2190,7 @@ fn macro_in_quotes(st: &Statement, src: &str, warnings: &mut Vec<FixedWidthWarni
 /// Warn when a text an IF compares or assigns ends in a tab or other
 /// white space that is not a blank. The reader drops it, as it drops a
 /// field's, so `S = 'A<tab>'` holds for the field `A `; SAS keeps it.
+/// A text the string's length cuts to end in one warns in `fit_text`.
 fn white_in_text(st: &Statement, warnings: &mut Vec<FixedWidthWarning>) {
     let ends_white = |s: &str| s.as_bytes().iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ');
     if st.toks.iter().any(|t| matches!(t, Tok::Str(s) if ends_white(s))) {
@@ -2476,7 +2526,9 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
     }
     // Options in parentheses, such as (MULTILABEL). A list left open,
     // or holding a label, would take the labels for options.
+    let mut multilabel = false;
     if t.get(i).is_some_and(|x| x.is_sym("(")) {
+        let open = i;
         while i < t.len() && !t[i].is_sym(")") {
             if matches!(t[i], Tok::Str(_)) {
                 break;
@@ -2486,10 +2538,38 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         if !t.get(i).is_some_and(|x| x.is_sym(")")) {
             return Err(st.error(&format!("VALUE {name}: its options in parentheses have no closing )")));
         }
+        // Options that change only how a label is shown, and MULTILABEL,
+        // read below; the first five others are named.
+        let (mut ignored, mut more): (Vec<&str>, bool) = (Vec::new(), false);
+        for j in open + 1..i {
+            let Tok::Word(w) = &t[j] else { continue };
+            if t[j - 1].is_sym("=") {
+                continue;
+            }
+            if w.eq_ignore_ascii_case("MULTILABEL") {
+                multilabel = true;
+            } else if !["NOTSORTED", "DEFAULT", "MIN", "MAX"].iter().any(|k| w.eq_ignore_ascii_case(k))
+                && !ignored.iter().any(|u| u.eq_ignore_ascii_case(w))
+            {
+                if ignored.len() < 5 {
+                    ignored.push(w);
+                } else {
+                    more = true;
+                }
+            }
+        }
+        if !ignored.is_empty() {
+            // FUZZ= labels values near a key, which here get no label.
+            let names: Vec<String> = ignored.iter().map(|w| excerpt(w)).collect();
+            let names = names.join(", ") + if more { " and others" } else { "" };
+            let message = format!("{}: VALUE {name}: ignored its {names}: only a value equal to a key gets its label", st.loc);
+            warn(warnings, WarningKind::SkippedValueLabel, message);
+        }
         i += 1;
     }
     // A key given again replaces its label, which moves to the end: the
-    // place of each key's label in `labels`.
+    // place of each key's label in `labels`. With MULTILABEL, SAS shows
+    // the first label a value has, so a later one is dropped.
     let mut labels: Vec<Option<ValueLabel>> = Vec::new();
     let mut at: HashMap<(u8, u64), usize> = HashMap::new();
     while i < t.len() {
@@ -2535,6 +2615,9 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
                 }
                 e.text = text;
                 let key = if e.missing != 0 { (e.missing, 0) } else { (0, code_key(e.value)) };
+                if multilabel && at.contains_key(&key) {
+                    continue;
+                }
                 if let Some(old) = at.insert(key, labels.len()) {
                     labels[old] = None;
                 }
@@ -2628,7 +2711,47 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         }
         if t[i].is_word("RECFM") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             fixed = t.get(i + 2).is_some_and(|x| x.is_word("F") || x.is_word("FB"));
+            // A stream of bytes, without records: INPUT reads on where the
+            // last one stopped.
+            if t.get(i + 2).is_some_and(|x| x.is_word("N")) {
+                return Err(st.error("RECFM=N reads the file as a stream of bytes; records are lines, or of LRECL bytes with RECFM=F"));
+            }
+            if !t.get(i + 2).is_some_and(|x| ["F", "FB", "V", "VB", "D"].iter().any(|r| x.is_word(r))) {
+                let message = format!("{}: INFILE's RECFM={} is read as lines", st.loc, t.get(i + 2).map_or(String::new(), Tok::shown));
+                warn(warnings, WarningKind::SkippedStatement, message);
+            }
         }
+    }
+    // The options this reader knows: those read or warned about above,
+    // and those that change nothing it reads.
+    const KNOWN: [&str; 29] = [
+        "LRECL", "RECFM", "FILEVAR", "FIRSTOBS", "OBS", "DLM", "DLMSTR", "DELIMITER", "DSD", "LINESIZE", "LS", "ENCODING", "TERMSTR",
+        "EXPANDTABS", "MISSOVER", "TRUNCOVER", "PAD", "NOPAD", "FLOWOVER", "END", "EOF", "LENGTH", "COLUMN", "COL", "LINE", "BLKSIZE",
+        "SHAREBUFFERS", "SHAREBUFS", "UNBUFFERED",
+    ];
+    // The file is the first token, with a member in parentheses after a
+    // fileref; an option's value follows `=`, and `'09'x` ends in a word.
+    let mut i = if t.get(2).is_some_and(|x| x.is_sym("(")) { (2..t.len()).find(|&j| t[j].is_sym(")")).map_or(t.len(), |j| j + 1) } else { 2 };
+    // The first five names are shown: a statement may hold millions.
+    let (mut unknown, mut more): (Vec<&str>, bool) = (Vec::new(), false);
+    while i < t.len() {
+        if let Tok::Word(w) = &t[i] {
+            let value = t[i - 1].is_sym("=") || (matches!(t[i - 1], Tok::Str(_)) && st.spans[i].start == st.spans[i - 1].end);
+            if !value && !KNOWN.iter().any(|k| w.eq_ignore_ascii_case(k)) && !unknown.iter().any(|u| u.eq_ignore_ascii_case(w)) {
+                if unknown.len() < 5 {
+                    unknown.push(w);
+                } else {
+                    more = true;
+                }
+            }
+        }
+        i += 1;
+    }
+    if !unknown.is_empty() {
+        let names: Vec<String> = unknown.iter().map(|w| excerpt(w)).collect();
+        let names = names.join(", ") + if more { " and others" } else { "" };
+        let message = format!("{}: INFILE's {names} ignored: options this reader does not read", st.loc);
+        warn(warnings, WarningKind::SkippedStatement, message);
     }
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
@@ -2647,6 +2770,8 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
                 break;
             }
         }
+    } else if layout.concatenated.contains(&name) {
+        return Err(st.error(&format!("FILENAME gives {} a list of files, which SAS reads one after another; one data file is read", excerpt(&name))));
     }
     // One data file is read, with one record layout: a second INFILE
     // without the first's options kept them, and read other records.
