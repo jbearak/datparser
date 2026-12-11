@@ -1599,8 +1599,8 @@ fn parse_setup(
     // before it and of `lengths` before it: `_NUMERIC_` and the like are
     // those variables.
     let mut formats: Vec<FormatPair> = Vec::new();
-    // Names a numeric LENGTH or a FORMAT in the DATA step gave before
-    // INPUT defined them, with the number of variables defined then and
+    // Names a numeric LENGTH, a FORMAT or a LABEL in the DATA step gave
+    // before INPUT defined them, with the number of variables defined then and
     // the statement: SAS makes them columns, in that place.
     let mut lengths: Vec<Named> = Vec::new();
     // The names in `lengths`, in lower case: searching `lengths` itself
@@ -1898,7 +1898,23 @@ fn parse_setup(
             }
             // Read once every INPUT is: telling a label with stray quotes
             // from labels without `=` takes the variables' names.
-            "LABEL" => label_statements.push(st),
+            "LABEL" => {
+                // In the step, LABEL makes a column of a name not yet
+                // defined, as LENGTH and FORMAT do, so `_NUMERIC_` and
+                // the like in a FORMAT after it take it in. Its names are
+                // the first and each before `=`: a label with stray
+                // quotes holds words that are not names.
+                if in_data {
+                    for (i, t) in st.toks.iter().enumerate().skip(1) {
+                        let Tok::Word(name) = t else { continue };
+                        let named = i == 1 || st.toks.get(i + 1).is_some_and(|x| x.is_sym("="));
+                        if named && layout.find(name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
+                            lengths.push((st.loc, name.clone(), layout.vars.len(), "LABEL"));
+                        }
+                    }
+                }
+                label_statements.push(st);
+            }
             // A string's LENGTH is skipped, but the bytes it gives
             // numbers count.
             "LENGTH" => {
@@ -1984,10 +2000,14 @@ fn parse_setup(
     for st in label_statements {
         parse_label(st, st.src(texts), &layout, &mut labels)?;
     }
+    let label_named: HashSet<String> = lengths.iter().filter(|n| n.3 == "LABEL").map(|n| n.1.to_ascii_lowercase()).collect();
     for (loc, name, text) in labels {
         match layout.find(&name) {
             // A blank label takes the label away, as in SAS.
             Some(k) => layout.vars[k].label = if text.bytes().all(|b| b == b' ') { String::new() } else { text },
+            // One the step's LABEL names first is warned about with
+            // LENGTH's.
+            None if label_named.contains(&name.to_ascii_lowercase()) => {}
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: LABEL names {name}, which INPUT does not define")),
         }
     }
@@ -2055,8 +2075,8 @@ fn parse_setup(
     Ok(layout)
 }
 
-/// Warn about the variables a `LENGTH` names before `INPUT` defines them:
-/// one `INPUT` never defines is a column of `.` in SAS, missing here; and
+/// Warn about the variables a `LENGTH`, `FORMAT` or `LABEL` names before
+/// `INPUT` defines them: one `INPUT` never defines is a column of `.` in SAS, missing here; and
 /// SAS orders the columns as they are first named, here as `INPUT`
 /// defines them.
 fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidthWarning>) {
@@ -2083,7 +2103,7 @@ fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidt
     }
     // Only the variables LENGTH named can be out of place.
     if sas.iter().enumerate().any(|(i, &k)| i != k) {
-        let message = "LENGTH or FORMAT names variables before INPUT defines them, in another order: SAS orders the columns as they are first named; \
+        let message = "LENGTH, FORMAT or LABEL names variables before INPUT defines them, in another order: SAS orders the columns as they are first named; \
                        here they are in the order INPUT defines them"
             .to_string();
         warn(warnings, WarningKind::SkippedStatement, message);
