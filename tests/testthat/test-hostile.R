@@ -138,8 +138,8 @@ test_that("the setup's text is compared and assigned in a Windows-1252 data file
   # condition on an accented letter never held, and an assigned one came
   # out as two characters.
   utf8 <- function(x) charToRaw(enc2utf8(x))
-  setup <- c(utf8("DATA; INPUT S $ 1 X 2 T $ 3;\nIF S = '\u00e9' THEN X = 9;\nIF S = '\u00e9' THEN T = '\u00e8\u20ac';"))
-  f <- hostile_files(setup, as.raw(c(0xe9, 0x31, 0x20, 0x0a, 0x61, 0x31, 0x20)))
+  setup <- c(utf8("DATA; INPUT S $ 1 X 2 T $ 3-4;\nIF S = '\u00e9' THEN X = 9;\nIF S = '\u00e9' THEN T = '\u00e8\u20ac';"))
+  f <- hostile_files(setup, as.raw(c(0xe9, 0x31, 0x20, 0x20, 0x0a, 0x61, 0x31, 0x20, 0x20)))
   df <- read_fixed_width(f[["data"]], f[["setup"]])
   expect_identical(df$S, c("\u00e9", "a"))
   expect_identical(df$X, c(9L, 1L))

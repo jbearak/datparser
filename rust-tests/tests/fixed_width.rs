@@ -1450,10 +1450,11 @@ fn reads_that_would_take_too_long_are_refused() {
     let g = read(&format!("DATA; INPUT S $ 1 X 2; IF S = '{long}' THEN X = 1;"), &"a1\n".repeat(1000), Recodes::Setup);
     assert_eq!(g.nums("X").len(), 1000);
     // 130 records: the assignment alone costs about 1.4e8, and the
-    // comparison of S with the text it may hold doubles that.
-    let assign = format!("DATA; INPUT S $ 1 X 2; IF X = 1 THEN S = '{long}';");
-    assert_eq!(read(&assign, &"a1\n".repeat(130), Recodes::Setup).strs("S").len(), 130);
-    let e = err(&format!("{assign} IF S = '{long}' THEN S = 'z';"), &"a1\n".repeat(130));
+    // comparison of S with the text it may hold doubles that. S's
+    // columns hold the text: one column would cut it to one byte.
+    let assign = format!("DATA; INPUT X 1 S $ 2-1048580; IF X = 1 THEN S = '{long}';");
+    assert_eq!(read(&assign, &"1a\n".repeat(130), Recodes::Setup).strs("S").len(), 130);
+    let e = err(&format!("{assign} IF S = '{long}' THEN S = 'z';"), &"1a\n".repeat(130));
     assert!(e.contains("would take more than 268435456 steps"), "{e}");
     // Another variable's condition reads S's field, not the text
     // assigned to it.
@@ -1877,9 +1878,9 @@ fn the_datas_many_warnings_leave_room_for_the_setups() {
 fn a_second_infile_with_other_record_options_is_an_error() {
     // The first INFILE's RECFM=F LRECL=1 stayed in force, so two lines
     // read as four records, with no warning.
-    let e = err("DATA; INFILE first RECFM=F LRECL=1; INFILE second; INPUT X 1;", "1\n2\n");
+    let e = err("DATA; INFILE first RECFM=F LRECL=1; INFILE first; INPUT X 1;", "1\n2\n");
     assert!(e.contains("differ from an earlier INFILE's"), "{e}");
-    let g = read("DATA; INFILE a LRECL=5; INFILE b LRECL=5; INPUT X 1;", "1\n2\n", Recodes::Setup);
+    let g = read("DATA; INFILE a LRECL=5; INFILE A LRECL=5; INPUT X 1;", "1\n2\n", Recodes::Setup);
     assert_eq!(g.nums("X"), [Ok(1.0), Ok(2.0)]);
     // After the INPUT it still applies to every record, which is said.
     let g = read("DATA; INPUT X 1; INFILE a RECFM=F LRECL=2;", "1\n2\n", Recodes::Setup);
@@ -2058,4 +2059,114 @@ fn lrecl_must_be_a_whole_number_to_its_end() {
     assert!(e.contains("LRECL is not a whole number"), "{e}");
     let e = err("DATA; INFILE f LRECL=1.5; INPUT X 1;", "12");
     assert!(e.contains("LRECL is not a whole number"), "{e}");
+}
+
+#[test]
+fn an_assigned_text_is_cut_to_the_strings_columns() {
+    // SAS cuts 'AB' to S's one column, so the next IF matched; it kept
+    // 'AB' and did not.
+    let g = read("DATA; INPUT S $ 1; IF S='x' THEN S='AB'; IF S='A' THEN S='Z';", "x\n", Recodes::Setup);
+    assert_eq!(g.strs("S"), ["Z"]);
+    // A UTF-8 character that would not fit whole is left out.
+    let g = read("DATA; INPUT S $ 1-2; IF S='x' THEN S='aé';", "x\n", Recodes::Setup);
+    assert_eq!(g.strs("S"), ["a"]);
+}
+
+#[test]
+fn underscore_missing_is_below_dot_in_conditions() {
+    // `._` was read as `.`, so a blank X matched `X = ._`, and `._` was
+    // not below `.`.
+    let g = read("DATA; INPUT X 1; IF X = ._ THEN X = 9;", ".\n1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(M), Ok(1.0)]);
+    let g = read("DATA; INPUT X 1; IF X = 9 THEN X = ._; IF X < . THEN X = 7;", "9\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(7.0)]);
+    // A `._` that stays is `.` once read.
+    let g = read("DATA; INPUT X 1; IF X = 9 THEN X = ._;", "9\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(M)]);
+    let g = read("DATA; INPUT X 1; IF X = 9 THEN X = ._;", "9\n", Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(M)]);
+}
+
+#[test]
+fn a_commented_rule_with_a_semicolon_in_quotes_is_one_rule() {
+    // It was split at the quoted `;`, and both halves were dropped
+    // without a word.
+    let setup = "DATA; INPUT S $ 1 X 2; /* IF S = ';' THEN X = .; */";
+    let g = read_commented(setup, ";9\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(M)]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_commented_recode_of_a_code_set_again_is_kept() {
+    // A live statement between two commented recodes of 9 sets 9 again,
+    // so the second one recodes it; it was dropped as a repeat.
+    let commented = "DATA; INPUT X 1; /* IF X = 9 THEN X = .A; */ IF X = .A THEN X = 9; /* IF X = 9 THEN X = .B; */";
+    let live = "DATA; INPUT X 1; IF X = 9 THEN X = .A; IF X = .A THEN X = 9; IF X = 9 THEN X = .B;";
+    for recodes in [Recodes::Setup, Recodes::Tagged] {
+        let g = read_commented(commented, "9\n", recodes);
+        assert_eq!(g.nums("X"), read(live, "9\n", recodes).nums("X"));
+        assert_eq!(g.nums("X"), [Err(B)]);
+    }
+}
+
+#[test]
+fn options_and_infile_options_that_change_the_records_warn() {
+    for (setup, said) in [
+        ("OPTIONS OBS=1; DATA; INPUT X 1;", "OBS and FIRSTOBS are ignored"),
+        ("OPTIONS FIRSTOBS=2; DATA; INPUT X 1;", "OBS and FIRSTOBS are ignored"),
+        ("FILENAME f 'd.dat' ENCODING='wlatin1'; DATA; INFILE f; INPUT X 1;", "FILENAME's ENCODING and TERMSTR are ignored"),
+        ("FILENAME f 'd.dat' TERMSTR=CRLF; DATA; INFILE f; INPUT X 1;", "FILENAME's ENCODING and TERMSTR are ignored"),
+        ("DATA; INFILE 'd.dat' TERMSTR=CRLF; INPUT X 1;", "INFILE's TERMSTR is ignored"),
+    ] {
+        let g = read(setup, "1\n2\n", Recodes::Setup);
+        assert_eq!(g.nums("X"), [Ok(1.0), Ok(2.0)]);
+        assert!(g.warnings.iter().any(|w| w.1.contains(said)), "{setup}: {:?}", g.warnings);
+    }
+    // Options that change no record are read without a word.
+    let g = read("OPTIONS NOCENTER LS=80; DATA; INPUT X 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_second_infile_naming_another_file_is_an_error() {
+    // B was read from the first file, where SAS reads it from the second.
+    let e = err("DATA; INFILE 'survey.dat'; INPUT A 1 @; INFILE 'other.dat'; INPUT B 1;", "3\n");
+    assert!(e.contains("one data file is read"), "{e}");
+    let g = read("DATA; INFILE src; INPUT A 1 @; INFILE SRC; INPUT B 2;", "34\n", Recodes::Setup);
+    assert_eq!(g.nums("B"), [Ok(4.0)]);
+}
+
+#[test]
+fn a_length_before_input_warns_of_columns_sas_would_add_or_move() {
+    // C was dropped without a word, and B and A kept INPUT's order.
+    let g = read("DATA; LENGTH B C 8; INPUT A 1 B 2;", "12\n", Recodes::Setup);
+    assert_eq!(g.names, ["A", "B"]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("LENGTH names C, which INPUT does not define")), "{:?}", g.warnings);
+    let g = read("DATA; LENGTH B A 8; INPUT A 1 B 2;", "12\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS orders the columns as LENGTH names them")), "{:?}", g.warnings);
+    // In INPUT's order, or after INPUT, as CDC's are, it says nothing.
+    for setup in ["DATA; LENGTH A B 8; INPUT A 1 B 2;", "DATA; INPUT A 1 B 2; LENGTH B A 8 DEFAULT=4;", "DATA; INPUT A 1 @; LENGTH B 3; INPUT B 2;"] {
+        let g = read(setup, "12\n", Recodes::Setup);
+        assert!(g.warnings.is_empty(), "{setup}: {:?}", g.warnings);
+    }
+}
+
+#[test]
+fn format_lists_name_only_the_variables_defined_before() {
+    // `_NUMERIC_` gave B, defined after it, the labels too.
+    let g = read("PROC FORMAT; VALUE f 1='one'; RUN; DATA; INPUT A 1 @; FORMAT _NUMERIC_ f.; INPUT B 2;", "11\n", Recodes::Setup);
+    assert_eq!(g.value_labels("A"), [("1".into(), "one".into())]);
+    assert_eq!(g.set_of[g.k("B")], "");
+}
+
+#[test]
+fn a_format_defined_in_two_libraries_warns() {
+    let setup = "PROC FORMAT LIBRARY=work; VALUE f 1='work'; RUN; PROC FORMAT LIBRARY=alt; VALUE f 1='alternate'; RUN; \
+                 DATA; INPUT X 1; FORMAT X f.;";
+    let g = read(setup, "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("VALUE f is defined in LIBRARY=ALT after LIBRARY=WORK")), "{:?}", g.warnings);
+    // One library, or a VALUE given again in it, says nothing.
+    let g = read("PROC FORMAT; VALUE f 1='a'; RUN; PROC FORMAT LIB=work; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }
