@@ -829,20 +829,24 @@ impl Tok {
 /// `("a.dat" 'b.dat')`, which SAS reads as those files: 0 unless the
 /// whole name, blanks trimmed, is in parentheses and holds only quoted
 /// names, so a path that merely starts with `(` is one file.
-fn quoted_list(s: &str) -> usize {
-    let Some(inner) = s.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return 0 };
+/// Also returns the first name, without its quotes.
+fn quoted_list(s: &str) -> (usize, &str) {
+    let Some(inner) = s.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return (0, "") };
     let mut rest = inner.trim_start();
-    let mut n = 0;
+    let (mut n, mut first) = (0, "");
     while let Some(q) = rest.chars().next() {
         if q != '"' && q != '\'' {
-            return 0;
+            return (0, "");
         }
-        let Some(end) = rest[1..].find(q) else { return 0 };
+        let Some(end) = rest[1..].find(q) else { return (0, "") };
+        if n == 0 {
+            first = &rest[1..end + 1];
+        }
         n += 1;
         rest = rest[end + 2..].trim_start();
         rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
     }
-    n
+    (n, first)
 }
 
 /// How many files a list in parentheses names, from just inside its `(`
@@ -1277,7 +1281,7 @@ fn commented_format(body: &str) -> Result<bool> {
         Err(_) => return Ok(false),
     };
     let format = match stmts.as_slice() {
-        [proc, rest @ ..] if proc.toks[0].is_word("PROC") && proc.toks.get(1).is_some_and(|t| t.is_word("FORMAT")) => {
+        [proc, rest @ ..] if proc.toks[0].is_word("PROC") && proc.toks.get(1).is_some_and(|t| t.is_word("FORMAT")) && format_options(&proc.toks[2..]) => {
             let values = match rest {
                 [values @ .., last] if last.toks.len() == 1 && (last.toks[0].is_word("RUN") || last.toks[0].is_word("QUIT")) => values,
                 _ => rest,
@@ -1293,6 +1297,8 @@ fn commented_format(body: &str) -> Result<bool> {
             // prose, not an error.
             let long = format.toks.iter().any(|t| matches!(t, Tok::Word(w) if w.len() > MAX_NAME));
             let (mut any, mut value, mut bare) = (false, false, false);
+            // A format with no name before it, `X yn8.2 retired.`, is
+            // prose too.
             format_pairs(format, |_, f| match f {
                 Pair::Value(_) => (any, value) = (true, true),
                 // `yn8.2` may be the setup's too: see [`decimal_comment`].
@@ -1300,7 +1306,7 @@ fn commented_format(body: &str) -> Result<bool> {
                 Pair::Other(_) | Pair::Text => {}
                 Pair::None => bare = true,
             })
-            .is_ok()
+            .is_ok_and(|loose| !loose)
                 && any
                 && !bare
                 && (value || !long)
@@ -1308,6 +1314,55 @@ fn commented_format(body: &str) -> Result<bool> {
         _ => false,
     };
     Ok(format)
+}
+
+/// Whether `t`, the rest of a `PROC FORMAT` statement, is only its
+/// options: `LIBRARY=lib.cat`, `CNTLOUT=work.f`, `FMTLIB` and the like.
+/// Prose, `PROC FORMAT is shown here for reference;`, is not.
+fn format_options(t: &[Tok]) -> bool {
+    const FLAGS: [&str; 3] = ["FMTLIB", "PAGE", "NOREPLACE"];
+    const VALUED: [&str; 6] = ["LIBRARY", "LIB", "CNTLIN", "CNTLOUT", "MAXLABLEN", "MAXSELEN"];
+    let mut i = 0;
+    while i < t.len() {
+        if FLAGS.iter().any(|f| t[i].is_word(f)) {
+            i += 1;
+            continue;
+        }
+        if !(VALUED.iter().any(|v| t[i].is_word(v)) && t.get(i + 1).is_some_and(|x| x.is_sym("="))) {
+            return false;
+        }
+        i += 2;
+        if !matches!(t.get(i), Some(Tok::Word(_) | Tok::Str(_) | Tok::Num(_))) {
+            return false;
+        }
+        i += 1;
+        // `lib.cat` lexes as `lib`, `.` and `cat`; `lib.a` as `lib` and `.a`.
+        match (t.get(i), t.get(i + 1)) {
+            (Some(Tok::Missing(SYSTEM)), Some(Tok::Word(_))) => i += 2,
+            (Some(Tok::Missing(c)), _) if *c != SYSTEM => i += 1,
+            _ => {}
+        }
+        // A data set's options, `CNTLIN=f(WHERE=(...))`.
+        if t.get(i).is_some_and(|x| x.is_sym("(")) {
+            let mut depth = 0usize;
+            while i < t.len() {
+                if t[i].is_sym("(") {
+                    depth += 1;
+                } else if t[i].is_sym(")") {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            if depth != 0 {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    true
 }
 
 /// Whether the first statement of `b`, as [`statements`] splits it
@@ -1873,7 +1928,7 @@ fn parse_setup(
                     let disk = open == 2 || st.toks[2].is_word("DISK");
                     let names = if st.toks.get(open).is_some_and(|x| x.is_sym("(")) { &st.toks[open + 1..] } else { st.toks.get(open..open + 1).unwrap_or(&[]) };
                     let wild = disk && names.iter().take_while(|x| !x.is_sym(")")).any(|x| matches!(x, Tok::Str(s) if wildcard(s)));
-                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1);
+                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s).0 > 1);
                     if (st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1) || quoted || wild {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
                     } else {
@@ -2063,15 +2118,19 @@ fn parse_setup(
         }
         // A commented FORMAT read for its decimal formats stays a comment
         // if none of them is the setup's, or if it names a variable not
-        // yet defined: prose such as `X yn8.2 was added in SAS 9.4`.
-        if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
-            let (mut any, mut unknown) = (false, false);
+        // yet defined: prose such as `X yn8.2 was added in SAS 9.4`. One
+        // that also gives `yn.` is read as before unless it gives the
+        // setup's `yn8.2` too: then a name not yet defined keeps it a
+        // comment as well.
+        if head == "FORMAT" && st.comment.is_some() {
+            let value = value_pair(st);
+            let (mut decimal, mut unknown) = (false, false);
             format_pairs(st, |n, f| {
-                any |= user_decimal(&layout.formats, &f);
+                decimal |= user_decimal(&layout.formats, &f);
                 let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| n.eq_ignore_ascii_case(l));
                 unknown |= !list && layout.find(n).is_none();
             })?;
-            if !any || unknown {
+            if (!value || decimal) && (!decimal || unknown) {
                 continue;
             }
         }
@@ -2911,7 +2970,12 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     ];
     // The file is the first token, with a member in parentheses after a
     // fileref; an option's value follows `=`, and `'09'x` ends in a word.
-    let mut i = if t.get(2).is_some_and(|x| x.is_sym("(")) { (2..t.len()).find(|&j| t[j].is_sym(")")).map_or(t.len(), |j| j + 1) } else { 2 };
+    // A list, `INFILE (f)`, ends at its `)` too.
+    let mut i = if t.get(1).is_some_and(|x| x.is_sym("(")) || t.get(2).is_some_and(|x| x.is_sym("(")) {
+        (2..t.len()).find(|&j| t[j].is_sym(")")).map_or(t.len(), |j| j + 1)
+    } else {
+        2
+    };
     // The first five names are shown: a statement may hold millions.
     let (mut unknown, mut more): (Vec<&str>, bool) = (Vec::new(), false);
     while i < t.len() {
@@ -2940,7 +3004,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     // reads each file, one after the other.
     let listed = match t.get(1) {
         Some(x) if x.is_sym("(") => list_members(&t[2..], &layout.concatenated),
-        Some(Tok::Str(s)) => quoted_list(s),
+        Some(Tok::Str(s)) => quoted_list(s).0,
         _ => 0,
     };
     if listed > 1 {
@@ -2962,7 +3026,17 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
             push_name(&mut name, x, true)?;
         }
     } else if let Some(x) = t.get(1) {
-        push_name(&mut name, x, true)?;
+        match x {
+            // `INFILE '("a.dat")'` names `a.dat`, as `INFILE 'a.dat'` does.
+            Tok::Str(s) if quoted_list(s).0 == 1 => {
+                let member = quoted_list(s).1;
+                name.try_reserve(member.len() + 2).map_err(|_| Error::invalid(NO_ROOM))?;
+                name.push('\'');
+                name.push_str(member);
+                name.push('\'');
+            }
+            _ => push_name(&mut name, x, true)?,
+        }
     }
     // A member of a fileref's directory: `INFILE src('one.dat')`.
     if t.get(1).is_some_and(|x| x.is_sym("(")) {
@@ -3175,7 +3249,8 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that
 /// also gives another format, `/* FORMAT X yn8.2 Y 8.; */`, is read
 /// whole, as `/* FORMAT X yn8. Y 8.; */` is. Either kind stays a
-/// comment if it names a variable not yet defined.
+/// comment if it names a variable not yet defined and gives one of the
+/// setup's formats with decimals, as `yn8.2`.
 fn decimal_comment(st: &Statement) -> bool {
     let mut other = false;
     st.comment.is_some() && format_pairs(st, |_, f| other |= !matches!(f, Pair::Decimal(_) | Pair::Other(true))).is_ok() && !other
@@ -3332,12 +3407,22 @@ enum Pair<'t> {
 
 /// `FORMAT`'s pairs of a variable and the format it is given, each to
 /// `each`, copying nothing: a comment is classified by this before its
-/// names' lengths are checked.
-fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) -> Result<()> {
+/// names' lengths are checked. Returns whether a format has no name
+/// before it, as in `FORMAT X f. g.;`.
+fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) -> Result<bool> {
     let t = &st.toks;
     let mut names: Vec<&str> = Vec::new();
+    let mut loose = false;
     let mut i = 1;
     while i < t.len() {
+        let format = match (&t[i], t.get(i + 1)) {
+            (Tok::Word(_), Some(Tok::Missing(SYSTEM))) => true,
+            (Tok::Word(_), Some(Tok::Num(d))) => d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start,
+            (Tok::Sym(s), Some(Tok::Word(_) | Tok::Num(_))) => s == "$",
+            (Tok::Num(_), _) => true,
+            _ => false,
+        };
+        loose |= format && names.is_empty();
         match (&t[i], t.get(i + 1)) {
             (Tok::Word(f), Some(Tok::Missing(SYSTEM))) => {
                 for n in names.drain(..) {
@@ -3384,7 +3469,7 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
     for n in names {
         each(n, Pair::None);
     }
-    Ok(())
+    Ok(loose)
 }
 
 enum IfKind {

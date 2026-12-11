@@ -553,3 +553,46 @@ test_that("a numeric LENGTH before a string INPUT, and INPUT() widths outside 1 
   f <- hostile_files("DATA; INPUT S $ 1; X=INPUT(S,32.);", "7")
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 7L)
 })
+
+test_that("prose in a commented PROC FORMAT or FORMAT, and a name not yet defined, leave labels alone", {
+  fmt <- "PROC FORMAT; VALUE flag 1='Yes'; RUN;"
+  # A mixed comment with the setup's decimal format names Y before INPUT does.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;"), "11")
+  df <- read_fixed_width(f[["data"]], f[["setup"]])
+  expect_null(attr(df$X, "labels"))
+  expect_null(attr(df$Y, "labels"))
+  # A format with no name before it is prose.
+  for (comment in c("/* FORMAT X flag8.2 retired.; */", "/* FORMAT X flag. 8.; */")) {
+    f <- hostile_files(c(fmt, "DATA; INPUT X 1;", comment), "1")
+    expect_null(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"))
+  }
+  # Uncommented, the loose format is ignored, as before.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1; FORMAT X flag. 8.;"), "1")
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
+  # A PROC FORMAT header of prose.
+  live <- "PROC FORMAT; VALUE flag 1='Current'; RUN;"
+  f <- hostile_files(c(live, "/* PROC FORMAT is shown here for reference; VALUE flag 1='Retired'; RUN; */",
+                       "DATA; INPUT X 1; FORMAT X flag.;"), "1")
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Current = 1))
+  # Its options are still read.
+  for (header in c("PROC FORMAT", "proc format library=x", "PROC FORMAT LIB=w.c", "PROC FORMAT LIBRARY='c:\\f' CNTLOUT=a.b FMTLIB",
+                   "PROC FORMAT NOREPLACE PAGE MAXLABLEN=40")) {
+    f <- hostile_files(c(live, sprintf("/* %s; VALUE flag 1='Retired'; RUN; */", header), "DATA; INPUT X 1; FORMAT X flag.;"), "1")
+    # A second library warns that the last definition is used.
+    df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_identical(attr(df$X, "labels"), c(Retired = 1))
+  }
+})
+
+test_that("a quoted list of one file is that file, and INFILE (f) has no options", {
+  spellings <- c("'a.dat'", "'(\"a.dat\")'", "('a.dat')")
+  for (a in spellings) for (b in spellings) {
+    f <- hostile_files(sprintf("DATA; INFILE %s; INPUT A 1 @; INFILE %s; INPUT B 2;", a, b), "34")
+    expect_identical(as.list(read_fixed_width(f[["data"]], f[["setup"]])), list(A = 3L, B = 4L))
+  }
+  f <- hostile_files("DATA; INFILE 'a.dat'; INPUT A 1 @; INFILE '(\"b.dat\")'; INPUT B 2;", "34")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "names 'b.dat', and an earlier INFILE 'a.dat'")
+  f <- hostile_files("FILENAME f 'a.dat'; DATA; INFILE (f); INPUT X 1;", "1")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(df$X, 1L)
+})
