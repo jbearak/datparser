@@ -1458,6 +1458,12 @@ fn reads_that_would_take_too_long_are_refused() {
     assert_eq!(read(&assign, &"1a\n".repeat(130), Recodes::Setup).strs("S").len(), 130);
     let e = err(&format!("{assign} IF S = '{long}' THEN S = 'z';"), &"1a\n".repeat(130));
     assert!(e.contains("would take more than 268435456 steps"), "{e}");
+    // A short text too: S's blanks are read to its next non-blank. Each
+    // of 1,000 such comparisons of 1,000 records read 100,000 blanks,
+    // 1e11 in all, though the condition's text is one byte.
+    let blanks = format!("DATA; INPUT S $ 1-100000; IF S = ' ' THEN S = '{}x';", " ".repeat(99_999));
+    let e = err(&format!("{blanks} {}", "IF S = ' ' THEN S = 'z'; ".repeat(1000)), &"\n".repeat(1000));
+    assert!(e.contains("would take more than 268435456 steps"), "{e}");
     // Another variable's condition reads S's field, not the text
     // assigned to it.
     let g = read(&format!("DATA; INPUT S $ 1 X 2 Y 3; IF S = '{long}' THEN X = 2; IF Y = 1 THEN S = '{long}';"), &"a11\n".repeat(130), Recodes::Setup);
@@ -1541,6 +1547,15 @@ fn many_names_labels_and_values_read_in_linear_time() {
     );
     let g = read(&setup, "1\n", Recodes::Setup);
     assert_eq!((g.set_of[g.k("V7")].as_str(), g.set_of[g.k("V9")].as_str()), ("", "f"));
+    // A FORMAT in the step naming 50,000 variables INPUT has not defined
+    // searched every name named so far for each; so did each FORMAT
+    // after INPUT for a name LENGTH gave.
+    let names: Vec<String> = (1..=n).map(|i| format!("N{i}")).collect();
+    let setup = format!("PROC FORMAT; VALUE f 1='a'; DATA; FORMAT {} f.; INPUT X 1;", names.join(" "));
+    assert_eq!(read(&setup, "1\n", Recodes::Setup).names, ["X"]);
+    let others: Vec<String> = (1..=n).map(|i| format!("M{i}")).collect();
+    let setup = format!("PROC FORMAT; VALUE f 1='a'; DATA; LENGTH {} 4; INPUT X 1; FORMAT {} f.;", names.join(" "), others.join(" "));
+    assert_eq!(read(&setup, "1\n", Recodes::Setup).names, ["X"]);
 }
 
 #[test]
@@ -1675,6 +1690,21 @@ fn the_last_format_of_a_variable_decides_its_labels() {
     }
     let g = read("PROC FORMAT; VALUE f 1='Yes'; DATA; INPUT X 1; FORMAT X 8.; FORMAT X f.;", "1\n", Recodes::Setup);
     assert_eq!(g.value_labels("X"), [("1".into(), "Yes".into())]);
+}
+
+#[test]
+fn a_character_format_before_input_warns() {
+    // SAS takes S's length from `$CHAR1.`, so would read "A"; S is read
+    // from both its columns here.
+    for format in ["$CHAR1.", "$1.", "$f."] {
+        let g = read(&format!("DATA; FORMAT S {format}; INPUT S $ 1-2;"), "AB\n", Recodes::Setup);
+        assert_eq!(g.strs("S"), ["AB"]);
+        assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT gives S a character format before INPUT defines it")), "{format}: {:?}", g.warnings);
+    }
+    // After INPUT, or a numeric format, it sets no length.
+    for setup in ["DATA; INPUT S $ 1-2; FORMAT S $CHAR1.;", "DATA; FORMAT N 3.; INPUT N 1-2;"] {
+        assert!(read(setup, "12\n", Recodes::Setup).warnings.is_empty(), "{setup}");
+    }
 }
 
 #[test]
@@ -2182,6 +2212,14 @@ fn a_format_defined_in_two_libraries_warns() {
     let setup = "PROC FORMAT LIB=work.a; VALUE f 1='a'; RUN; PROC FORMAT LIB=work.b; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;";
     let g = read(setup, "1\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("LIBRARY=WORK.B after LIBRARY=WORK.A")), "{:?}", g.warnings);
+    // A long library is cut: two of 100,000 bytes and 1,000 formats in
+    // both gave 200 MB of warnings.
+    let (a, b) = ("a".repeat(100_000), "b".repeat(100_000));
+    let values: String = (1..=1000).map(|i| format!("VALUE f{i} 1='x'; ")).collect();
+    let setup = format!("PROC FORMAT LIBRARY='{a}'; {values} RUN; PROC FORMAT LIBRARY='{b}'; {values} RUN; DATA; INPUT X 1;");
+    let g = read(&setup, "1\n", Recodes::Setup);
+    let w = g.warnings.iter().find(|w| w.1.contains("VALUE f1 is defined")).unwrap();
+    assert!(w.1.len() < 300 && w.1.contains("bbbbbbbb...") && w.1.contains("aaaaaaaa..."), "{}", w.1);
     let setup = "PROC FORMAT LIB=work._; VALUE f 1='a'; RUN; PROC FORMAT LIB=work; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;";
     let g = read(setup, "1\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("LIBRARY=WORK.FORMATS after LIBRARY=WORK._")), "{:?}", g.warnings);

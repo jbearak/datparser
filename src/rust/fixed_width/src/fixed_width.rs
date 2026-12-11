@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use crate::encoding::{to_windows_1252, utf8_in_other_bytes, windows_1252};
 use crate::error::{Error, Result};
@@ -1053,7 +1054,7 @@ fn commented_format(body: &str) -> Result<bool> {
             let (mut any, mut bare) = (false, false);
             format_pairs(format, |_, f| match f {
                 Pair::Value(_) => any = true,
-                Pair::Other => {}
+                Pair::Other | Pair::Text => {}
                 Pair::None => bare = true,
             })
             .is_ok()
@@ -1437,13 +1438,17 @@ fn parse_setup(
     // INPUT defined them, with the number of variables defined then and
     // the statement: SAS makes them columns, in that place.
     let mut lengths: Vec<Named> = Vec::new();
+    // The names in `lengths`, in lower case: searching `lengths` itself
+    // for each FORMAT name took time quadratic in the setup's size.
+    let mut length_seen: HashSet<String> = HashSet::new();
     // The bytes each numeric LENGTH gives, by lower-case name; `None`
     // for DEFAULT=.
     let mut sizes: Vec<(Option<String>, usize)> = Vec::new();
     // The library of this PROC FORMAT step (`LIBRARY=`), in upper case,
-    // and that of each format defined.
-    let mut library = String::from("WORK.FORMATS");
-    let mut libraries: HashMap<String, String> = HashMap::new();
+    // and that of each format defined. Shared, not copied: a long
+    // library name copied for each of many formats took gigabytes.
+    let mut library: Rc<str> = Rc::from("WORK.FORMATS");
+    let mut libraries: HashMap<String, Rc<str>> = HashMap::new();
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
@@ -1537,7 +1542,9 @@ fn parse_setup(
             // is skipped with a warning below.
             "LENGTH" if !st.toks.iter().any(|t| t.is_sym("$")) => {
                 if in_data {
+                    let from = lengths.len();
                     length_names(st, &layout, &mut lengths);
+                    length_seen.extend(lengths[from..].iter().map(|n| n.1.to_ascii_lowercase()));
                     length_bytes(st, &mut sizes);
                 }
                 continue;
@@ -1559,13 +1566,13 @@ fn parse_setup(
                     // A libref alone is its catalog FORMATS: `work` is
                     // `WORK.FORMATS`, and `work.other` another catalog.
                     library = match at.map(|i| &st.toks[i + 2..]) {
-                        Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase(),
+                        Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase().into(),
                         // `work.a` lexes as `work` and the missing value `.a` (`work._` as `._`).
                         Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != SYSTEM => {
-                            format!("{l}{}", Tok::Missing(*c).show()).to_ascii_uppercase()
+                            format!("{l}{}", Tok::Missing(*c).show()).to_ascii_uppercase().into()
                         }
-                        Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()),
-                        Some([other, ..]) => other.show(),
+                        Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()).into(),
+                        Some([other, ..]) => other.show().into(),
                         _ => "WORK.FORMATS".into(),
                     };
                 }
@@ -1605,13 +1612,17 @@ fn parse_setup(
                     let dollar = if st.toks.get(1).is_some_and(|t| t.is_sym("$")) { "$" } else { "" };
                     let name = format!("{dollar}{}", name.to_ascii_lowercase());
                     if libraries.get(&name).is_some_and(|l| *l != library) {
+                        // The libraries cut, as one may be megabytes long.
+                        let cut = |l: &str| if l.chars().count() > 40 { format!("{}...", l.chars().take(40).collect::<String>()) } else { l.to_string() };
                         let message = format!(
                             "{}: VALUE {name} is defined in LIBRARY={} after LIBRARY={}; the last definition is used, whatever FMTSEARCH says",
-                            st.loc, library, libraries[&name]
+                            st.loc,
+                            cut(&library),
+                            cut(&libraries[&name])
                         );
                         warn(warnings, WarningKind::SkippedStatement, message);
                     }
-                    libraries.insert(name, library.clone());
+                    libraries.insert(name, Rc::clone(&library));
                 }
                 parse_value(st, st.src(texts), &mut layout, warnings)?;
                 continue;
@@ -1661,10 +1672,26 @@ fn parse_setup(
                 // In the step, FORMAT makes a column of a name not yet
                 // defined, as LENGTH does.
                 if in_data {
+                    // A character format given before INPUT sets the
+                    // string's length in SAS, as `LENGTH S $ 1` does: `$CHAR1.`
+                    // makes `S` one byte, though INPUT reads two columns.
+                    let mut early: Vec<&str> = Vec::new();
+                    format_pairs(st, |n, f| {
+                        if matches!(f, Pair::Text) && layout.find(n).is_none() {
+                            early.push(n);
+                        }
+                    })?;
+                    for name in early {
+                        let message = format!(
+                            "{}: FORMAT gives {name} a character format before INPUT defines it; SAS would take {name}'s length from the format, \
+                             which can cut its values, but here {name} is read from all its INPUT columns",
+                            st.loc
+                        );
+                        warn(warnings, WarningKind::SkippedStatement, message);
+                    }
                     for (loc, name, _, _) in &formats[from..] {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
-                        let named = |n: &Named| n.1.eq_ignore_ascii_case(name);
-                        if !list && layout.find(name).is_none() && !lengths.iter().any(named) {
+                        if !list && layout.find(name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
                             lengths.push((*loc, name.clone(), layout.vars.len(), "FORMAT"));
                         }
                     }
@@ -1746,6 +1773,7 @@ fn parse_setup(
             format_at.entry(k).or_insert(i);
         }
     }
+    let format_named: HashSet<String> = lengths.iter().filter(|n| n.3 == "FORMAT").map(|n| n.1.to_ascii_lowercase()).collect();
     for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
@@ -1773,7 +1801,7 @@ fn parse_setup(
             Some(k) => (layout.vars[k].format, decided[k]) = (fmt, true),
             // A name that loses a format it never had loses nothing; one
             // the step's FORMAT names is warned about with LENGTH's.
-            None if fmt.is_none() || lengths.iter().any(|n| n.3 == "FORMAT" && n.1.eq_ignore_ascii_case(&name)) => {}
+            None if fmt.is_none() || format_named.contains(&name.to_ascii_lowercase()) => {}
             None => unknown.push(format!("{loc}: FORMAT names {name}, which INPUT does not define")),
         }
     }
@@ -2509,7 +2537,7 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
     format_pairs(st, |n, f| {
         let f = match f {
             Pair::Value(f) => Some(f.to_ascii_lowercase()),
-            Pair::Other | Pair::None => None,
+            Pair::Other | Pair::Text | Pair::None => None,
         };
         out.push((st.loc, n.to_string(), f, defined))
     })
@@ -2570,9 +2598,11 @@ fn length_bytes(st: &Statement, out: &mut Vec<(Option<String>, usize)>) {
 enum Pair<'t> {
     /// A format that may be the setup's own, by name: `f.`.
     Value(&'t str),
-    /// A SAS format, such as `8.2`, or a character format (`$f.`), which
-    /// carries no value labels here.
+    /// A SAS format, such as `8.2`, which carries no value labels here.
     Other,
+    /// A character format, such as `$f.` or `$CHAR1.`, which carries no
+    /// value labels here either.
+    Text,
     /// No format: the name is the last in the statement.
     None,
 }
@@ -2602,14 +2632,14 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
             }
             (Tok::Sym(s), Some(Tok::Word(_))) if s == "$" => {
                 for n in names.drain(..) {
-                    each(n, Pair::Other);
+                    each(n, Pair::Text);
                 }
                 i += 3;
             }
             // A character format such as `$1.` or `$20.`.
             (Tok::Sym(s), Some(Tok::Num(_))) if s == "$" => {
                 for n in names.drain(..) {
-                    each(n, Pair::Other);
+                    each(n, Pair::Text);
                 }
                 i += 2 + t.get(i + 2).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
@@ -3391,14 +3421,16 @@ impl Program {
     /// `target` (or a record selection), on every record of `lens` costs:
     /// per comparison, one for each record and the bytes of its field,
     /// and for text compared with `target`, which an earlier statement
-    /// may have assigned, the shorter of the two on each record (a
-    /// comparison stops at the shorter). Any other variable a condition
+    /// may have assigned, the longest text assigned on each record: a
+    /// comparison with shorter text reads the rest of the assigned text
+    /// to its next non-blank ([`padded_cmp`]), so text of many blanks
+    /// cost that many on each record. Any other variable a condition
     /// reads is its field ([`check_order`]).
     fn cond_cost(&self, cond: &Cond, lens: &Lengths, target: Option<usize>) -> usize {
         match cond {
             Cond::Cmp { var, value, .. } => {
                 let text = match value {
-                    Const::Str(s) if target == Some(*var) => lens.rows().saturating_mul(s.len().min(self.assigned[*var])),
+                    Const::Str(_) if target == Some(*var) => lens.rows().saturating_mul(self.assigned[*var]),
                     _ => 0,
                 };
                 // A value shorter than the text is compared with blanks to
