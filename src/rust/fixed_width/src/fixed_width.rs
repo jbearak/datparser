@@ -408,7 +408,7 @@ impl<'d> FixedWidth<'d> {
                 warn(&mut data_warnings, WarningKind::NotAllUtf8, message);
             }
         }
-        layout.fit_text(utf8);
+        layout.fit_text(utf8, &mut warnings);
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
         // each wanted variable of each kept record.
@@ -1529,7 +1529,8 @@ impl Layout {
     /// columns' count, as SAS does: after `S = 'AB'` a one-column `S` is
     /// `'A'`. Text from a UTF-8 file is cut before a character that
     /// would not fit whole.
-    fn fit_text(&mut self, utf8: bool) {
+    /// A text cut to end in a tab warns, as the tab is then dropped.
+    fn fit_text(&mut self, utf8: bool, warnings: &mut Vec<FixedWidthWarning>) {
         for a in &mut self.assigns {
             let (Const::Str(s), Some((start, end))) = (&mut a.value, self.vars[a.target].cols) else { continue };
             let mut w = end - start + 1;
@@ -1541,6 +1542,10 @@ impl Layout {
                 w -= 1;
             }
             s.truncate(w);
+            if a.comment.is_none() && s.iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ') {
+                let message = format!("{}: IF assigns a text that the string's length cuts to end in a tab or other white space that is not a blank, which is then dropped; SAS keeps it", a.loc);
+                warn(warnings, WarningKind::SkippedStatement, message);
+            }
         }
     }
 
@@ -1709,10 +1714,12 @@ fn parse_setup(
                 }
                 // `FILENAME f ('a.dat' 'b.dat')`: an INFILE naming `f`
                 // reads both files, one after the other.
-                // A later FILENAME for `f` replaces the list.
+                // A later FILENAME for `f` replaces the list. A device type,
+                // `FILENAME f DISK ('a.dat' 'b.dat')`, may come before it.
                 if let Some(Tok::Word(fileref)) = st.toks.get(1) {
-                    let files = st.toks.iter().skip(3).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
-                    if st.toks.get(2).is_some_and(|x| x.is_sym("(")) && files > 1 {
+                    let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
+                    let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
+                    if st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1 {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
                     } else {
                         layout.concatenated.remove(&fileref.to_ascii_uppercase());
@@ -2182,34 +2189,15 @@ fn macro_in_quotes(st: &Statement, src: &str, warnings: &mut Vec<FixedWidthWarni
 /// Warn when a text an IF compares or assigns ends in a tab or other
 /// white space that is not a blank. The reader drops it, as it drops a
 /// field's, so `S = 'A<tab>'` holds for the field `A `; SAS keeps it.
-/// `assigned` is the text assigned and the string's length, which cuts
-/// it (`fit_text`): `S = 'A<tab>B'` makes a two-column `S` `A<tab>`.
-fn white_in_text(st: &Statement, assigned: Option<(&[u8], usize)>, warnings: &mut Vec<FixedWidthWarning>) {
-    let ends_white = |s: &[u8]| s.iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ');
-    // Cut as a UTF-8 file, before a character that would not fit whole,
-    // and as a Windows-1252 file, a byte for each character.
-    let cut_ends_white = assigned.is_some_and(|(s, w)| {
-        let mut u = w.min(s.len());
-        while u > 0 && s.get(u).is_some_and(|c| c & 0xc0 == 0x80) {
-            u -= 1;
-        }
-        let chars = std::str::from_utf8(s).map_or(0, |t| t.char_indices().nth(w).map_or(t.len(), |(i, _)| i));
-        ends_white(&s[..u]) || ends_white(&s[..chars])
-    });
-    if st.toks.iter().any(|t| matches!(t, Tok::Str(s) if ends_white(s.as_bytes()))) || cut_ends_white {
+/// A text the string's length cuts to end in one warns in `fit_text`.
+fn white_in_text(st: &Statement, warnings: &mut Vec<FixedWidthWarning>) {
+    let ends_white = |s: &str| s.as_bytes().iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ');
+    if st.toks.iter().any(|t| matches!(t, Tok::Str(s) if ends_white(s))) {
         let message = format!(
             "{}: IF drops a quoted text's trailing tab or other white space that is not a blank, as it drops a field's; SAS keeps it",
             st.loc
         );
         warn(warnings, WarningKind::SkippedStatement, message);
-    }
-}
-
-/// The text `a` assigns to a string, and the string's length.
-fn assigned_text<'a>(a: &'a Assign, layout: &Layout) -> Option<(&'a [u8], usize)> {
-    match (&a.value, layout.vars[a.target].cols) {
-        (Const::Str(s), Some((start, end))) => Some((s.as_slice(), end - start + 1)),
-        _ => None,
     }
 }
 
@@ -2350,7 +2338,7 @@ fn commented_unit(unit: &Unit, src: &str, layout: &mut Layout) {
             Ok(a) => {
                 // A text it compares warns as the live rule's does.
                 macro_in_quotes(st, src, &mut layout.comment_warnings);
-                white_in_text(st, None, &mut layout.comment_warnings);
+                white_in_text(st, &mut layout.comment_warnings);
                 layout.assigns.push(a);
             }
             Err(why) => {
@@ -3145,7 +3133,7 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     };
     let action = &t[then + 1..];
     if action.len() == 1 && action[0].is_word("DELETE") {
-        white_in_text(st, None, warnings);
+        white_in_text(st, warnings);
         layout.deletes.push(cond);
         layout.delete_reads.push(layout.reach);
         return Ok(IfKind::Delete);
@@ -3166,9 +3154,8 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
         (Const::Num(_), true) => return Err(st.error(&format!("IF assigns a number to the string {}", var.name))),
         _ => {}
     }
-    let a = Assign { loc: st.loc, target, cond, value, comment: None };
-    white_in_text(st, assigned_text(&a, layout), warnings);
-    layout.assigns.push(a);
+    white_in_text(st, warnings);
+    layout.assigns.push(Assign { loc: st.loc, target, cond, value, comment: None });
     Ok(IfKind::Assign)
 }
 

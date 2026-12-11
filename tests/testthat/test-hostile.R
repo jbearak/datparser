@@ -356,6 +356,8 @@ test_that("INFILE, FILENAME and OPTIONS settings that change the records read wa
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "RECFM=N")
   f <- hostile_files(c("FILENAME waves ('w1.dat' 'w2.dat');", "DATA; INFILE waves; INPUT X 1;"), "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  f <- hostile_files(c("FILENAME waves DISK ('w1.dat' 'w2.dat');", "DATA; INFILE waves; INPUT X 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
   # A FILENAME after it names one file again.
   f <- hostile_files(c("FILENAME w ('w1.dat' 'w2.dat');", "FILENAME w 'w3.dat';", "DATA; INFILE w; INPUT X 1;"), "1")
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
@@ -382,10 +384,13 @@ test_that("VALUE options: MULTILABEL keeps the first label, and FUZZ= warns", {
 
 test_that("an assigned text that the string's length cuts to end in a tab warns", {
   f <- hostile_files(c("DATA; INPUT S $ 1-2;", "IF S='XX' THEN S='A\tB';", "IF S='A' THEN S='ZZ';"), "XX")
-  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "trailing tab", class = "datparser_fixed_width_warning")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "cuts to end in a tab", class = "datparser_fixed_width_warning")
   # Cut as Windows-1252 data, a byte for each character.
   f <- hostile_files(c("DATA; INPUT S $ 1-3;", "IF S='XXX' THEN S='A\u00e9\tB';"), as.raw(c(0x58, 0x58, 0x58, 0xe9, 0x0a)))
-  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "trailing tab", class = "datparser_fixed_width_warning")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "cuts to end in a tab", class = "datparser_fixed_width_warning")
+  # UTF-8 data cut it before the character, to `Aé`.
+  f <- hostile_files(c("DATA; INPUT S $ 1-3;", "IF S='XXX' THEN S='A\u00e9\tB';"), "XXX")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
   f <- hostile_files(c("DATA; INPUT S $ 1-3;", "IF S='XXX' THEN S='A\tB';"), "XXX")
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
   # A compared text is not cut.
