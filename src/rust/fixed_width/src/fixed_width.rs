@@ -2917,11 +2917,19 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     // Its memory is asked for first: a name may be megabytes long, and a
     // copy that did not fit aborted.
     let mut name = String::new();
-    if let Some(x) = t.get(1) {
+    if t.get(1).is_some_and(|x| x.is_sym("(")) {
+        // A list of one, `INFILE ('a.dat')`, names the file inside it:
+        // `(` alone would make every such list the same file.
+        for x in t[2..].iter().take_while(|x| !x.is_sym(")")) {
+            push_name(&mut name, x, true)?;
+        }
+    } else if let Some(x) = t.get(1) {
         push_name(&mut name, x, true)?;
     }
     // A member of a fileref's directory: `INFILE src('one.dat')`.
-    if t.get(2).is_some_and(|x| x.is_sym("(")) {
+    if t.get(1).is_some_and(|x| x.is_sym("(")) {
+        // Named above.
+    } else if t.get(2).is_some_and(|x| x.is_sym("(")) {
         for x in t[2..].iter() {
             push_name(&mut name, x, false)?;
             if x.is_sym(")") {

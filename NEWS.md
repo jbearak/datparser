@@ -7,6 +7,10 @@
   fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. So is a
   wildcard in either, `INFILE 'dir/*.dat'`. SAS reads every file; only
   `file` was read.
+* A second `INFILE` naming a list of one other file,
+  `INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat');`, is an error, as
+  one naming the other file without the brackets was: every such list
+  was taken for the same file, and the next `INPUT` read `file`.
 * A text that `IF` assigns warns when the string's length cuts it inside
   a UTF-8 character, which is dropped: `S = 'é'` made a one-column `S`
   blank without a word.

@@ -2231,6 +2231,12 @@ fn a_second_infile_naming_another_file_is_an_error() {
     assert!(e.contains("one data file is read"), "{e}");
     let g = read("DATA; INFILE src; INPUT A 1 @; INFILE SRC; INPUT B 2;", "34\n", Recodes::Setup);
     assert_eq!(g.nums("B"), [Ok(4.0)]);
+    // Lists of one file each: both were recorded as `(`, and B was read
+    // from the first file.
+    let e = err("DATA; INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat'); INPUT B 2;", "34\n");
+    assert!(e.contains("one data file is read") && e.contains("'b.dat'") && e.contains("'a.dat'"), "{e}");
+    let g = read("DATA; INFILE ('a.dat'); INPUT A 1 @; INFILE 'a.dat'; INPUT B 2;", "34\n", Recodes::Setup);
+    assert_eq!(g.nums("B"), [Ok(4.0)]);
     // Long names are cut in the message, not copied whole.
     let (a, b) = ("a".repeat(100_000), "b".repeat(100_000));
     let e = err(&format!("DATA; INFILE '{a}'; INPUT A 1 @; INFILE '{b}'; INPUT B 1;"), "3\n");

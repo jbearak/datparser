@@ -410,6 +410,9 @@ test_that("a list of files written in INFILE or FILENAME's quoted name is refuse
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
   f <- hostile_files("DATA; INFILE '(w1) w2.dat'; INPUT X 1;", "1")
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+  # Two lists of one file each name two files.
+  f <- hostile_files("DATA; INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat'); INPUT B 2;", "34")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "one data file is read")
   # A wildcard names every file that matches.
   f <- hostile_files("DATA; INFILE 'dir/*.dat'; INPUT X 1;", "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "wildcard")
