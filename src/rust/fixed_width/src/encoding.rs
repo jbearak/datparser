@@ -23,6 +23,7 @@ pub(crate) fn utf8_in_other_bytes(bytes: &[u8]) -> Option<usize> {
 }
 
 /// `bytes` decoded as Windows-1252.
+#[cfg(test)]
 pub(crate) fn windows_1252(bytes: &[u8]) -> String {
     let mut s = String::new();
     push_windows_1252(bytes, &mut s);

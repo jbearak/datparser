@@ -32,7 +32,7 @@ jobs:
       - name: Unit tests and clippy in src/rust
         working-directory: src/rust
         run: |
-          cargo test --offline -p fixed-width
+          cargo test --offline --workspace
           cargo clippy --offline --all-targets -- -D warnings
 
   r:

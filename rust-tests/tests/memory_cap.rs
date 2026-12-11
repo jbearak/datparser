@@ -13,6 +13,8 @@ use std::sync::Mutex;
 struct Capped;
 
 static CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The bytes asked for so far, freed or not.
+static ASKED: AtomicUsize = AtomicUsize::new(0);
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 unsafe impl GlobalAlloc for Capped {
@@ -20,6 +22,7 @@ unsafe impl GlobalAlloc for Capped {
         if layout.size() > CAP.load(SeqCst) {
             std::ptr::null_mut()
         } else {
+            ASKED.fetch_add(layout.size(), SeqCst);
             System.alloc(layout)
         }
     }
@@ -32,6 +35,7 @@ unsafe impl GlobalAlloc for Capped {
         if new_size > CAP.load(SeqCst) {
             std::ptr::null_mut()
         } else {
+            ASKED.fetch_add(new_size, SeqCst);
             System.realloc(ptr, layout, new_size)
         }
     }
@@ -140,4 +144,59 @@ fn a_string_too_large_for_memory_is_an_error() {
     CAP.store(usize::MAX, SeqCst);
     let (fw, _) = r.map_err(|e| e.message).unwrap();
     assert_eq!(fw.string(0, 0).len(), 2 << 20);
+}
+
+#[test]
+fn variables_that_each_drop_a_long_label_do_not_copy_it() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // Each variable's labels copied its format's before dropping those
+    // its recodes send to `.`: 2,000 variables that each drop the one
+    // label of 4 MiB, each with a list of codes of its own, copied it
+    // 2,000 times, 8 GiB that the allowance for labels never counted.
+    let n = 2_000;
+    let long = "x".repeat(4 << 20);
+    let names: Vec<String> = (1..=n).map(|i| format!("V{i}")).collect();
+    let recodes: Vec<String> = (1..=n).map(|i| format!("IF V{i} = 1 OR V{i} = {} THEN V{i} = .;", 1000 + i)).collect();
+    let setup = format!(
+        "PROC FORMAT; VALUE f 1='{long}' 2='b'; DATA; INPUT {}; FORMAT {} f.; {}",
+        names.iter().map(|v| format!("{v} 1-6")).collect::<Vec<_>>().join(" "),
+        names.join(" "),
+        recodes.join(" ")
+    );
+    let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], false).unwrap();
+    let before = ASKED.load(SeqCst);
+    let (fw, _) = FixedWidth::read(parsed, Cow::Owned(b"     2\n".to_vec()), Recodes::Setup, None).unwrap();
+    let asked = ASKED.load(SeqCst) - before;
+    assert!(asked < 1 << 30, "{asked} bytes");
+    assert_eq!(fw.value_labels(0).unwrap().labels.len(), 1);
+}
+
+#[test]
+fn a_setup_too_large_to_copy_is_an_error() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // When no allocation of more than 4 MiB succeeds, copying any of
+    // these, of 8 MiB, aborted: a quoted label, a setup that is not
+    // UTF-8 (decoded as Windows-1252), and one whose lines end in CR.
+    let n = 8 << 20;
+    let label = format!("DATA; INPUT X 1; LABEL X='{}';", "a".repeat(n));
+    let mut latin = b"DATA; INPUT X 1; * ".to_vec();
+    latin.resize(latin.len() + n, 0xe9);
+    latin.push(b';');
+    let cr = format!("DATA;\rINPUT X 1;\r{}", "* x;\r".repeat(n / 5));
+    for setup in [label.as_bytes(), &latin, cr.as_bytes()] {
+        let e = parse_under(4 << 20, &[setup], false).err().expect("an error");
+        assert!(e.contains("do not fit in memory"), "{e}");
+    }
+}
+
+#[test]
+fn an_error_shows_a_long_quoted_token_without_copying_it() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // Its message copied the whole token of 8 MiB, which did not fit.
+    let n = 8 << 20;
+    let mut setup = b"DATA; INPUT A 1; LABEL '".to_vec();
+    setup.resize(setup.len() + n, b'a');
+    setup.extend_from_slice(b"';");
+    let e = parse_under(n + 1, &[&setup], false).err().expect("an error");
+    assert!(e.contains("LABEL: expected a name, not 'aaaa") && e.ends_with("...'") && e.len() < 200, "{}", &e[..e.len().min(200)]);
 }
