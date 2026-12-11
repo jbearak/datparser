@@ -214,3 +214,18 @@ fn a_commented_recode_too_large_for_memory_is_an_error() {
     let e = r.err().expect("an error").message;
     assert!(e.contains("do not fit in memory"), "{e}");
 }
+
+#[test]
+fn an_infile_name_too_large_for_memory_is_an_error() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // The quoted name was copied with its quotes, which did not fit.
+    let n = 8 << 20;
+    let name = "a".repeat(n);
+    for setup in [
+        format!("DATA; INFILE '{name}'; INPUT A 1;"),
+        format!("DATA; INFILE 'x.dat'; INPUT A 1 @; INFILE '{name}'; INPUT B 1;"),
+    ] {
+        let e = parse_under(n + 1, &[setup.as_bytes()], false).err().expect("an error");
+        assert!(e.contains("do not fit in memory"), "{}", &e[..e.len().min(200)]);
+    }
+}

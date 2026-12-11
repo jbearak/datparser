@@ -766,6 +766,28 @@ impl Tok {
     }
 }
 
+/// `tok` as [`Tok::show`] shows it, a word in upper case if `upper`,
+/// pushed onto `out` once there is room for it.
+fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
+    let (quote, text) = match tok {
+        Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
+        Tok::Str(s) => ("'", s.as_str()),
+        Tok::Missing(_) => {
+            out.push_str(&tok.show());
+            return Ok(());
+        }
+    };
+    out.try_reserve(text.len() + 2 * quote.len()).map_err(|_| Error::invalid(NO_ROOM))?;
+    out.push_str(quote);
+    if upper && matches!(tok, Tok::Word(_)) {
+        out.extend(text.chars().map(|c| c.to_ascii_uppercase()));
+    } else {
+        out.push_str(text);
+    }
+    out.push_str(quote);
+    Ok(())
+}
+
 /// `s` cut to 80 characters, with `...` if it was cut, for a message.
 fn excerpt(s: &str) -> String {
     let mut chars = s.chars();
@@ -2514,15 +2536,16 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
-    let mut name = match t.get(1) {
-        Some(Tok::Word(w)) => w.to_ascii_uppercase(),
-        Some(other) => other.show(),
-        None => String::new(),
-    };
+    // Its memory is asked for first: a name may be megabytes long, and a
+    // copy that did not fit aborted.
+    let mut name = String::new();
+    if let Some(x) = t.get(1) {
+        push_name(&mut name, x, true)?;
+    }
     // A member of a fileref's directory: `INFILE src('one.dat')`.
     if t.get(2).is_some_and(|x| x.is_sym("(")) {
         for x in t[2..].iter() {
-            name.push_str(&x.show());
+            push_name(&mut name, x, false)?;
             if x.is_sym(")") {
                 break;
             }
