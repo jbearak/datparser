@@ -837,6 +837,15 @@ FORMAT M mf.;\r
 }
 
 #[test]
+fn a_skipped_value_label_shows_its_key_cut_short() {
+    // A key of 100,000 tokens was written out whole in its warning.
+    let key = "1 ".repeat(100_000);
+    let g = read(&format!("PROC FORMAT; VALUE mf {key}= 'a'; DATA; INPUT M 1; FORMAT M mf.;"), "1\n", Recodes::None);
+    assert_eq!(g.kinds(), [WarningKind::SkippedValueLabel]);
+    assert!(g.warnings[0].1.contains("skipped the label of 1111") && g.warnings[0].1.len() < 300, "{}", g.warnings[0].1.chars().take(200).collect::<String>());
+}
+
+#[test]
 fn windows_1252_text() {
     let setup = b"DATA; INPUT S $ 1-2; LABEL S='caf\xe9';";
     let g = try_read_bytes(&[setup], b"\xe9a\n", Recodes::Setup, true).unwrap();
@@ -1485,6 +1494,24 @@ fn reads_that_would_take_too_long_are_refused() {
     let ors: Vec<String> = (1..=3000).map(|i| format!("Y = {i}")).collect();
     let e = err(&format!("DATA; INPUT X 1 Y 2; IF {} THEN DELETE;", ors.join(" OR ")), &"1\n".repeat(100_000));
     assert!(e.contains("selecting the records would take more than"), "{e}");
+}
+
+#[test]
+fn selection_and_reading_share_one_allowance() {
+    // Each takes about 1.4e8 steps of 268,435,456: each passed its own
+    // check, and together they took twice what the data allows. Every
+    // comparison is counted, and the first false one ends the test.
+    let ands: Vec<String> = (1..=1500).map(|i| format!("Y = {i}")).collect();
+    let vars: Vec<String> = (1..=150).map(|i| format!("V{i} 1")).collect();
+    let setup = format!("DATA; INPUT Y 2 {}; IF {} THEN DELETE;", vars.join(" "), ands.join(" AND "));
+    let data = "1\n".repeat(100_000);
+    let alone = format!("DATA; INPUT Y 2 {};", vars.join(" "));
+    assert_eq!(read(&alone, &data, Recodes::Setup).nums("Y").len(), 100_000);
+    let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], true).unwrap();
+    let (fw, _) = FixedWidth::read(parsed, data.as_bytes().into(), Recodes::Setup, Some(&[0])).unwrap();
+    assert_eq!(fw.nrows(), 100_000);
+    let e = err(&setup, &data);
+    assert!(e.contains("reading 100000 records of the columns asked for would take more than"), "{e}");
 }
 
 #[test]
