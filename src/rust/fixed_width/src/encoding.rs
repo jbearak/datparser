@@ -24,17 +24,34 @@ pub(crate) fn utf8_in_other_bytes(bytes: &[u8]) -> Option<usize> {
 
 /// `bytes` decoded as Windows-1252.
 pub(crate) fn windows_1252(bytes: &[u8]) -> String {
-    if bytes.is_ascii() {
-        // ASCII is valid UTF-8.
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
+    let mut s = String::new();
+    push_windows_1252(bytes, &mut s);
+    s
+}
+
+/// The bytes of `bytes` decoded as Windows-1252, in UTF-8.
+pub(crate) fn windows_1252_len(bytes: &[u8]) -> usize {
     bytes
         .iter()
         .map(|&b| match b {
-            0x80..=0x9f => WINDOWS_1252[(b - 0x80) as usize],
-            _ => b as char,
+            0x00..=0x7f => 1,
+            0x80..=0x9f => WINDOWS_1252[(b - 0x80) as usize].len_utf8(),
+            _ => 2,
         })
-        .collect()
+        .sum()
+}
+
+/// `bytes` decoded as Windows-1252, pushed onto `s`.
+pub(crate) fn push_windows_1252(bytes: &[u8], s: &mut String) {
+    // ASCII is valid UTF-8.
+    if let Some(ascii) = bytes.is_ascii().then(|| std::str::from_utf8(bytes).ok()).flatten() {
+        s.push_str(ascii);
+        return;
+    }
+    s.extend(bytes.iter().map(|&b| match b {
+        0x80..=0x9f => WINDOWS_1252[(b - 0x80) as usize],
+        _ => b as char,
+    }));
 }
 
 /// `text` encoded as Windows-1252, the inverse of [`windows_1252`], or
@@ -68,6 +85,9 @@ mod tests {
     fn decodes_windows_1252() {
         assert_eq!(windows_1252(&[b'a', 0xe9, 0x80]), "aé€");
         assert_eq!(windows_1252(b"plain"), "plain");
+        // Its length, without decoding, is the decoded text's.
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(windows_1252_len(&all), windows_1252(&all).len());
     }
 
     #[test]
