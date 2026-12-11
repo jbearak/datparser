@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::encoding::{to_windows_1252, utf8_in_other_bytes, windows_1252};
+use crate::encoding::{push_windows_1252, to_windows_1252, utf8_in_other_bytes, windows_1252};
 use crate::error::{Error, Result};
 use crate::missing::{self, NOT_MISSING, SYSTEM, UNDERSCORE};
 use crate::types::StorageType;
@@ -215,16 +215,16 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
                         c.nul.0 += 1;
                     }
                     if utf8 {
-                        let text = String::from_utf8_lossy(bytes);
-                        if matches!(text, Cow::Owned(_)) {
+                        let (text, cut) = utf8_lossy(bytes, rec.number)?;
+                        if cut {
                             if c.cut.0 == 0 {
                                 c.cut.1 = rec.number;
                             }
                             c.cut.0 += 1;
                         }
-                        s.push(text.into_owned());
+                        s.push(text);
                     } else {
-                        s.push(windows_1252(bytes));
+                        s.push(windows_1252_field(bytes, rec.number)?);
                     }
                 }
                 None => {
@@ -247,6 +247,46 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
         }
     }
     Ok(out)
+}
+
+/// `bytes` as UTF-8, each invalid sequence U+FFFD as in
+/// `String::from_utf8_lossy`, and whether it had one. Its memory is asked
+/// for first, so that a field too large for it is an error: `from_utf8_lossy`
+/// aborts, taking R down.
+fn utf8_lossy(bytes: &[u8], record: usize) -> Result<(String, bool)> {
+    let mut need = 0usize;
+    let mut cut = false;
+    for chunk in bytes.utf8_chunks() {
+        need += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            need += '\u{FFFD}'.len_utf8();
+            cut = true;
+        }
+    }
+    let mut s = String::new();
+    s.try_reserve_exact(need).map_err(|_| no_room_for_field(need, record))?;
+    for chunk in bytes.utf8_chunks() {
+        s.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            s.push('\u{FFFD}');
+        }
+    }
+    Ok((s, cut))
+}
+
+/// `bytes` decoded as Windows-1252, its memory asked for first, as in
+/// [`utf8_lossy`].
+fn windows_1252_field(bytes: &[u8], record: usize) -> Result<String> {
+    // Each byte is a character of at most 3 bytes in UTF-8.
+    let need = bytes.iter().map(|&b| if b < 0x80 { 1 } else { 3 }).sum();
+    let mut s = String::new();
+    s.try_reserve_exact(need).map_err(|_| no_room_for_field(need, record))?;
+    push_windows_1252(bytes, &mut s);
+    Ok(s)
+}
+
+fn no_room_for_field(bytes: usize, record: usize) -> Error {
+    Error::invalid(format!("data line {record}: a string of {bytes} bytes does not fit in memory"))
 }
 
 /// A parsed setup: what [`FixedWidth::read`] reads data through. Parse
@@ -1486,7 +1526,7 @@ fn parse_setup(
             // its `IF ... THEN DELETE` across one.
             Item::Comment(unit) => {
                 if in_data && step_input {
-                    commented_unit(unit, &mut layout);
+                    commented_unit(unit, &texts[unit.loc.file.map_or(0, |f| f - 1)], &mut layout);
                 }
                 continue;
             }
@@ -1553,6 +1593,19 @@ fn parse_setup(
                     length_names(st, &layout, &mut lengths);
                     length_seen.extend(lengths[from..].iter().map(|n| n.1.to_ascii_lowercase()));
                     length_bytes(st, &mut sizes);
+                    // Only the names written get the length, so a value
+                    // of a name inside a list that SAS would store less
+                    // precisely is not warned about.
+                    if let Some(w) = st.toks.windows(3).find(|w| w[1].is_sym("-") || w[1].is_sym("--")) {
+                        let message = format!(
+                            "{}: LENGTH {}{}{}: the names inside the list are not given its length, so values SAS would store less precisely are not warned about",
+                            st.loc,
+                            w[0].show(),
+                            w[1].show(),
+                            w[2].show()
+                        );
+                        warn(warnings, WarningKind::SkippedStatement, message);
+                    }
                 }
                 continue;
             }
@@ -1592,6 +1645,12 @@ fn parse_setup(
                         }
                     };
                 }
+                // A data set's formats are not read, so the variables
+                // given them have no value labels.
+                if in_format && st.toks.windows(2).any(|w| w[0].is_word("CNTLIN") && w[1].is_sym("=")) {
+                    let message = format!("{}: PROC FORMAT's CNTLIN= is ignored; the formats it defines give no value labels", st.loc);
+                    warn(warnings, WarningKind::SkippedStatement, message);
+                }
                 in_data = false;
                 step_input = false;
                 if !in_format {
@@ -1619,7 +1678,10 @@ fn parse_setup(
                 in_data = true;
                 saw_data = true;
                 // A string's LENGTH in another step sets no length here.
-                text_lengths.clear();
+                // A new set: `clear` keeps the capacity, and emptying it
+                // took time of the most names any step had given, for
+                // every DATA statement after it.
+                text_lengths = HashSet::new();
                 text_length_lists = false;
                 step_input = false;
                 continue;
@@ -2013,7 +2075,7 @@ fn cols(a: usize, b: usize) -> String {
 /// `ELSE`, a starred line, other SAS) stays a comment, with a warning if
 /// it held a rule. Each rule is read as the live reader reads it
 /// ([`commented_rule`]) or skipped with a warning saying why.
-fn commented_unit(unit: &Unit, layout: &mut Layout) {
+fn commented_unit(unit: &Unit, src: &str, layout: &mut Layout) {
     let is_rule = |p: &Option<Statement>| p.as_ref().is_some_and(missing_rule);
     let rules = unit.pieces.iter().filter(|p| is_rule(p)).count();
     if rules == 0 {
@@ -2031,7 +2093,11 @@ fn commented_unit(unit: &Unit, layout: &mut Layout) {
     }
     for st in unit.pieces.iter().flatten() {
         match commented_rule(st, layout) {
-            Ok(a) => layout.assigns.push(a),
+            Ok(a) => {
+                // A text it compares warns as the live rule's does.
+                macro_in_quotes(st, src, &mut layout.comment_warnings);
+                layout.assigns.push(a);
+            }
             Err(why) => {
                 let message = format!("skipped commented {} ({why})", st.show());
                 warn(&mut layout.comment_warnings, WarningKind::SkippedStatement, message);

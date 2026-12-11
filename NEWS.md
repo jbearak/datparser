@@ -25,6 +25,13 @@
   the string's length from the format, so `FORMAT S $CHAR1.;` before
   `INPUT S $ 1-2;` makes `S` one byte. `S` is still read from all its
   columns.
+* A double-quoted text in a commented recode the reader runs warns
+  about `%name` and `&name` as the same live statement does.
+* `PROC FORMAT CNTLIN=` warns that it is ignored: the formats it would
+  read from a data set add no value labels.
+* A numeric `LENGTH` with a list, such as `LENGTH X1-X3 3;`, warns that
+  the names inside the list are not given its length, so values SAS
+  would store less precisely there are not warned about.
 * A variable named `_N_` or `_ERROR_` warns: SAS never writes these
   automatic variables to the data set.
 * A text assigned to a string is cut to the string's columns, as SAS
@@ -185,6 +192,10 @@
 
 ## Bug fixes
 
+* Each `DATA` statement after a string `LENGTH` of many names took time
+  in proportion to those names: an 11 MB setup took 8.2 s, now 0.3 s.
+* A string field too large for the memory left is an error. Copying it
+  aborted, taking R down.
 * A setup can no longer take minutes or gigabytes for its size:
   - a `FORMAT` naming many variables before `INPUT` defined them, or
     after a `LENGTH` named many, took time quadratic in their number;

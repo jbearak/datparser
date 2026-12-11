@@ -1556,6 +1556,10 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let others: Vec<String> = (1..=n).map(|i| format!("M{i}")).collect();
     let setup = format!("PROC FORMAT; VALUE f 1='a'; DATA; LENGTH {} 4; INPUT X 1; FORMAT {} f.;", names.join(" "), others.join(" "));
     assert_eq!(read(&setup, "1\n", Recodes::Setup).names, ["X"]);
+    // Each DATA statement emptied the names a string LENGTH gave in
+    // the step before, in time of the most it had ever held.
+    let setup = format!("DATA; LENGTH {} $ 1; {} INPUT X 1;", names.join(" "), "DATA; LENGTH Z $ 1; ".repeat(n));
+    assert_eq!(read(&setup, "1\n", Recodes::Setup).names, ["X"]);
 }
 
 #[test]
@@ -2306,6 +2310,9 @@ fn a_number_that_a_short_length_would_round_warns() {
     }
     let g = read("DATA; INPUT X 1-4; LENGTH DEFAULT=3;", "8193\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes")), "{:?}", g.warnings);
+    // A list's names between its ends are not given the length.
+    let g = read("DATA; INPUT X1 1 X2 2-5 X3 6; LENGTH X1-X3 3;", "181931\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("LENGTH X1-X3")), "{:?}", g.warnings);
     // Values that fit, as CDC's codes do, say nothing.
     for setup in ["DATA; INPUT X 1-4; LENGTH X 3;", "DATA; INPUT X 1-4; LENGTH X 8;", "DATA; INPUT X 1-4;"] {
         let g = read(setup, "8192\n  12\n   .\n", Recodes::Setup);
@@ -2345,11 +2352,23 @@ fn a_macro_reference_in_double_quotes_warns() {
     assert!(g.warnings.iter().any(|w| w.1.contains("SAS would resolve")), "{:?}", g.warnings);
     let g = read("DATA; INPUT S $ 1 X 2; IF S = \"&a\" THEN X = 9;", "a1\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("SAS would resolve")), "{:?}", g.warnings);
+    // So does a commented recode the reader runs.
+    let g = read_commented("DATA; INPUT S $ 1 X 2; /* IF S = \"&a\" THEN X = .; */", "a1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS would resolve")), "{:?}", g.warnings);
     // Single quotes, and a % or & not before a name, are read as written.
     for setup in ["DATA; INPUT X 1; LABEL X='%upcase(yes)';", "DATA; INPUT X 1; LABEL X=\"50 % & more\";"] {
         let g = read(setup, "1\n", Recodes::Setup);
         assert!(g.warnings.is_empty(), "{setup}: {:?}", g.warnings);
     }
+}
+
+#[test]
+fn proc_format_cntlin_warns() {
+    // Its formats come from a data set, which is not read.
+    let g = read("PROC FORMAT CNTLIN=work.fmts; RUN; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("CNTLIN=")), "{:?}", g.warnings);
+    assert_eq!(g.set_of[g.k("X")], "");
 }
 
 #[test]

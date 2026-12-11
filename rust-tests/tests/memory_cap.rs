@@ -114,3 +114,19 @@ fn a_long_comment_of_prose_is_a_comment_whatever_memory_there_is() {
         assert!(parse_under(8 << 20, &[setup.as_bytes()], true).is_ok(), "{head}");
     }
 }
+
+#[test]
+fn a_string_too_large_for_memory_is_an_error() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // A field of 8 MiB, when no allocation of more than 4 MiB succeeds:
+    // copying it into a string aborted.
+    let n = 8 << 20;
+    let parsed = FixedWidthSetup::parse(&[format!("DATA; INPUT S $ 1-{n};").as_bytes()], false).unwrap();
+    let mut data = vec![b'a'; n];
+    data.push(b'\n');
+    CAP.store(4 << 20, SeqCst);
+    let r = FixedWidth::read(parsed, Cow::Owned(data), Recodes::Setup, None);
+    CAP.store(usize::MAX, SeqCst);
+    let e = r.err().expect("an error").message;
+    assert!(e.contains("data line 1: a string of 8388608 bytes does not fit in memory"), "{e}");
+}

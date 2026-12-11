@@ -24,17 +24,22 @@ pub(crate) fn utf8_in_other_bytes(bytes: &[u8]) -> Option<usize> {
 
 /// `bytes` decoded as Windows-1252.
 pub(crate) fn windows_1252(bytes: &[u8]) -> String {
-    if bytes.is_ascii() {
-        // ASCII is valid UTF-8.
-        return String::from_utf8_lossy(bytes).into_owned();
+    let mut s = String::new();
+    push_windows_1252(bytes, &mut s);
+    s
+}
+
+/// `bytes` decoded as Windows-1252, pushed onto `s`.
+pub(crate) fn push_windows_1252(bytes: &[u8], s: &mut String) {
+    // ASCII is valid UTF-8.
+    if let Some(ascii) = bytes.is_ascii().then(|| std::str::from_utf8(bytes).ok()).flatten() {
+        s.push_str(ascii);
+        return;
     }
-    bytes
-        .iter()
-        .map(|&b| match b {
-            0x80..=0x9f => WINDOWS_1252[(b - 0x80) as usize],
-            _ => b as char,
-        })
-        .collect()
+    s.extend(bytes.iter().map(|&b| match b {
+        0x80..=0x9f => WINDOWS_1252[(b - 0x80) as usize],
+        _ => b as char,
+    }));
 }
 
 /// `text` encoded as Windows-1252, the inverse of [`windows_1252`], or
