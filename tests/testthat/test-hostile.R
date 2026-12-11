@@ -470,10 +470,15 @@ test_that("a format with decimals keeps the setup's value labels", {
   expect_identical(attr(df$X, "labels"), c(Yes = 1))
   expect_null(attr(read_fixed_width(f[["data"]], f[["setup"]], commented_formats = FALSE)$X, "labels"))
   # A commented SAS format with decimals leaves the labels alone.
-  setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", "DATA; INPUT X 1; FORMAT X flag.; /* FORMAT X COMMA8.2 Y COMMA8.2; */")
-  f <- hostile_files(setup, "1")
-  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
-  expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  for (comment in c("/* FORMAT X COMMA8.2 Y COMMA8.2; */", "/* FORMAT Y COMMA8.2 X 8.2; */")) {
+    setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", paste("DATA; INPUT X 1; FORMAT X flag.;", comment))
+    f <- hostile_files(setup, "1")
+    expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  }
+  # Nor is one outside the DATA step skipped with a warning.
+  f <- hostile_files("PROC FORMAT; VALUE flag 1='Yes'; RUN; /* FORMAT X COMMA8.2; */ DATA; INPUT X 1;", "1")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
 })
 
 test_that("a missing number assigned to a string is refused, and a commented one skipped", {

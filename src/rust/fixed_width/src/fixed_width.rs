@@ -1275,8 +1275,7 @@ fn commented_format(body: &str) -> Result<bool> {
             // names without one.
             let (mut any, mut bare) = (false, false);
             format_pairs(format, |_, f| match f {
-                // `yn8.2` may be the setup's too; one no VALUE defines is
-                // skipped once the setup is read.
+                // `yn8.2` may be the setup's too: see [`decimal_comment`].
                 Pair::Value(_) | Pair::Decimal(_) => any = true,
                 Pair::Other | Pair::Text => {}
                 Pair::None => bare = true,
@@ -2039,6 +2038,15 @@ fn parse_setup(
             }
             _ => {}
         }
+        // A commented FORMAT read for its decimal formats that names none
+        // of the setup's stays a comment.
+        if head == "FORMAT" && decimal_comment(st) {
+            let mut any = false;
+            format_pairs(st, |_, f| any |= user_decimal(&layout.formats, &f))?;
+            if !any {
+                continue;
+            }
+        }
         let outside = saw_data && !in_format && !in_other_proc && matches!(head.as_str(), "LABEL" | "FORMAT");
         if !in_data && !outside {
             warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
@@ -2110,14 +2118,11 @@ fn parse_setup(
             }
             "FORMAT" => {
                 let from = formats.len();
-                let text = parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?;
+                let text = parse_format(st, (layout.vars.len(), lengths.len()), &layout.formats, &mut formats)?;
                 // In the step, FORMAT makes a column of a name not yet
                 // defined, as LENGTH does.
                 if in_data {
-                    for ((loc, name, fmt, _, decimal, commented), &is_text) in formats[from..].iter().zip(&text) {
-                        if *decimal && *commented && fmt.as_deref().is_none_or(|f| !user_format(&layout.formats, f)) {
-                            continue;
-                        }
+                    for ((loc, name, ..), &is_text) in formats[from..].iter().zip(&text) {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
                         let lower = name.to_ascii_lowercase();
                         if list || layout.find(name).is_some() {
@@ -2219,9 +2224,6 @@ fn parse_setup(
             length_at.entry(k).or_insert(i);
         }
     }
-    // A commented `FORMAT X COMMA8.2;` gives no format of the setup's:
-    // it is not read, and X keeps the labels an earlier FORMAT gave it.
-    formats.retain(|(_, _, fmt, _, decimal, commented)| !(*decimal && *commented && fmt.as_deref().is_none_or(|f| !user_format(&layout.formats, f))));
     // Per variable a FORMAT named, the first such pair: that defines it
     // for the lists after it.
     let mut format_at: HashMap<usize, usize> = HashMap::new();
@@ -2230,7 +2232,7 @@ fn parse_setup(
             format_at.entry(k).or_insert(i);
         }
     }
-    for (at, (loc, name, mut fmt, (defined, named), decimal, _)) in formats.into_iter().enumerate().rev() {
+    for (at, (loc, name, mut fmt, (defined, named), decimal)) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
@@ -3139,10 +3141,21 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
     (last > i && matches!(t[last], Tok::Str(_)) && on_line && t.get(j).is_none_or(|x| !x.is_sym("="))).then_some(last)
 }
 
-/// Whether a `FORMAT`'s format name, such as `yn8` from `yn8.2`, is one a
-/// `VALUE` defines, by that name or without its width.
-fn user_format<V>(defined: &HashMap<String, V>, f: &str) -> bool {
-    defined.contains_key(f) || defined.contains_key(f.trim_end_matches(|c: char| c.is_ascii_digit()))
+/// Whether a `FORMAT` was read from a block comment only for a format
+/// with decimals, `/* FORMAT X yn8.2; */`: one with no `yn8.` in it.
+/// Only its pairs whose format a `VALUE` before it defines are read; the
+/// rest, `COMMA8.2` or `8.2`, would take away labels a FORMAT gave.
+fn decimal_comment(st: &Statement) -> bool {
+    let mut value = false;
+    st.comment.is_some() && format_pairs(st, |_, f| value |= matches!(f, Pair::Value(_))).is_ok() && !value
+}
+
+/// Whether `f` is a format with decimals, `yn8.2`, that a `VALUE`
+/// defines, as `yn8` or `yn`.
+fn user_decimal<V>(values: &HashMap<String, V>, f: &Pair) -> bool {
+    let Pair::Decimal(f) = f else { return false };
+    let f = f.to_ascii_lowercase();
+    values.contains_key(&f) || values.contains_key(f.trim_end_matches(|c: char| c.is_ascii_digit()))
 }
 
 /// `FORMAT names fmt. names fmt. ...`. Formats are kept by lower-case
@@ -3151,9 +3164,13 @@ fn user_format<V>(defined: &HashMap<String, V>, f: &str) -> bool {
 /// `None` when it is given a SAS format or none, which takes away the
 /// value labels an earlier `FORMAT` gave it.
 /// Returns, per pair added, whether its format is a character format.
-fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<Vec<bool>> {
+fn parse_format<V>(st: &Statement, defined: (usize, usize), values: &HashMap<String, V>, out: &mut Vec<FormatPair>) -> Result<Vec<bool>> {
+    let only = decimal_comment(st);
     let mut text = Vec::new();
     format_pairs(st, |n, f| {
+        if only && !user_decimal(values, &f) {
+            return;
+        }
         text.push(matches!(f, Pair::Text));
         let decimal = matches!(f, Pair::Decimal(_));
         let f = match f {
@@ -3161,7 +3178,7 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
             Pair::Value(f) | Pair::Decimal(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::Text | Pair::None => None,
         };
-        out.push((st.loc, n.to_string(), f, defined, decimal, st.comment.is_some()))
+        out.push((st.loc, n.to_string(), f, defined, decimal))
     })?;
     Ok(text)
 }
@@ -3173,9 +3190,8 @@ type Named = (Loc, String, usize, &'static str);
 
 /// A `FORMAT` pair: where, the name, its format, and the variables
 /// defined before it (by INPUT, and by the `LENGTH` names before it), and
-/// whether the format has decimals, and whether the `FORMAT` was in a
-/// comment.
-type FormatPair = (Loc, String, Option<String>, (usize, usize), bool, bool);
+/// whether the format has decimals.
+type FormatPair = (Loc, String, Option<String>, (usize, usize), bool);
 
 /// The names a numeric `LENGTH name ... n ...` gives that no variable has
 /// yet, each with the number of variables defined: SAS makes each a
