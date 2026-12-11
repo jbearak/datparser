@@ -20,6 +20,11 @@
 * `INFILE`'s `EXPANDTABS` is still ignored, now with a warning.
 * A double-quoted label, value label or compared text that holds
   `%name` or `&name` warns: SAS resolves the macro reference there.
+* A character format (`$CHAR1.`, `$1.`, `$f.`) that a `FORMAT` in the
+  DATA step gives a string before `INPUT` or `LENGTH` defines it warns: SAS takes
+  the string's length from the format, so `FORMAT S $CHAR1.;` before
+  `INPUT S $ 1-2;` makes `S` one byte. `S` is still read from all its
+  columns.
 * A variable named `_N_` or `_ERROR_` warns: SAS never writes these
   automatic variables to the data set.
 * A text assigned to a string is cut to the string's columns, as SAS
@@ -179,6 +184,18 @@
   warning said it read the last columns.
 
 ## Bug fixes
+
+* A setup can no longer take minutes or gigabytes for its size:
+  - a `FORMAT` naming many variables before `INPUT` defined them, or
+    after a `LENGTH` named many, took time quadratic in their number;
+  - a long `PROC FORMAT LIBRARY=` name was copied for each `VALUE`
+    after it, and shown whole in the warning for a format defined in
+    two libraries;
+  - comparing a string that a statement set to text of many blanks
+    with a short text read every blank of every record, beyond the
+    work a read may take.
+* An error converting `col_select`'s positions could leave a parsed
+  setup unfreed.
 
 * With `recodes = "tagged"`, many variables given one long VALUE list
   no longer take time quadratic in the setup's size: 200,000 labels

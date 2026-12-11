@@ -209,12 +209,15 @@ static SEXP fw_read(SEXP setup, SEXP data, SEXP recodes, SEXP cols, SEXP skip, S
   if (ISNAN(sk) || sk < 0 || ISNAN(nm) || nm < 0) Rf_error("skip and n_max must be numbers >= 0");
   Setup *s = setup_arg(setup);
   R_xlen_t ncols = XLENGTH(cols);
+  // Before the setup's pointer is cleared: INTEGER can allocate, and an
+  // error after the clear would leave the setup with no owner.
+  const int *ci = INTEGER(cols);
   SEXP holder = PROTECT(R_MakeExternalPtr(NULL, R_NilValue, R_NilValue));
   R_RegisterCFinalizerEx(holder, free_table, TRUE);
   R_ClearExternalPtr(setup);  // datparser_read takes it
   char err[1024] = "";
   Table *t = NULL;
-  if (datparser_read(s, d, r, INTEGER(cols), (size_t) ncols, &t, err, sizeof err)) Rf_error("%s", err);
+  if (datparser_read(s, d, r, ci, (size_t) ncols, &t, err, sizeof err)) Rf_error("%s", err);
   R_SetExternalPtrAddr(holder, t);
   size_t nrows = datparser_nrows(t);
   size_t first = sk >= (double) nrows ? nrows : (size_t) sk;
