@@ -4,8 +4,12 @@
 
 * An `INFILE` that names a list of files, `INFILE ('a.dat' 'b.dat')`
   or `INFILE '("a.dat" "b.dat")'`, is an error, and so is one naming a
-  fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. SAS reads
-  every file; only `file` was read.
+  fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. So is a
+  wildcard in either, `INFILE 'dir/*.dat'`. SAS reads every file; only
+  `file` was read.
+* A text that `IF` assigns warns when the string's length cuts it inside
+  a UTF-8 character, which is dropped: `S = 'é'` made a one-column `S`
+  blank without a word.
 * A string field that is a lone `.` warns when an `IF` compares that
   variable with a text for which `.` and blank differ. SAS's column
   input reads it as blank, so `IF S = ' ' THEN DELETE;` drops the

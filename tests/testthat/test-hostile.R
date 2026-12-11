@@ -410,6 +410,22 @@ test_that("a list of files written in INFILE or FILENAME's quoted name is refuse
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
   f <- hostile_files("DATA; INFILE '(w1) w2.dat'; INPUT X 1;", "1")
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+  # A wildcard names every file that matches.
+  f <- hostile_files("DATA; INFILE 'dir/*.dat'; INPUT X 1;", "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "wildcard")
+  f <- hostile_files("DATA; INFILE d('w?.dat'); INPUT X 1;", "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "wildcard")
+  f <- hostile_files(c("FILENAME w 'dir/*.dat';", "DATA; INFILE w; INPUT X 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+})
+
+test_that("an assigned text cut inside a UTF-8 character warns", {
+  f <- hostile_files(c("DATA; INPUT S $ 1;", "IF S='X' THEN S='\u00e9';"), "X")
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "cut inside a character", class = "datparser_fixed_width_warning")
+  expect_identical(df$S, "")
+  f <- hostile_files(c("DATA; INPUT S $ 1-2;", "IF S='X' THEN S='\u00e9';"), "X ")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(df$S, "\u00e9")
 })
 
 test_that("a lone . in a string field that an IF compares warns, and is kept as asciiSetupReader keeps it", {

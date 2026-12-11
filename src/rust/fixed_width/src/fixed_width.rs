@@ -831,6 +831,12 @@ fn quoted_list(s: &str) -> usize {
     n
 }
 
+/// Whether a file name holds `*` or `?`, which SAS matches against the
+/// files there, as a shell does. No Windows path can hold them.
+fn wildcard(s: &str) -> bool {
+    s.contains(['*', '?'])
+}
+
 fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
     let (quote, text) = match tok {
         Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
@@ -1628,8 +1634,14 @@ impl Layout {
                 continue;
             }
             // A UTF-8 character's later bytes are 0b10xxxxxx.
+            let cols = w;
             while utf8 && w > 0 && s[w] & 0xc0 == 0x80 {
                 w -= 1;
+            }
+            // SAS keeps the character's first bytes, which are not text.
+            if w < cols {
+                let message = format!("{}: IF assigns a text that the string's {cols} columns cut inside a character, which is dropped", a.loc);
+                warn(warnings, WarningKind::CutCharacter, message);
             }
             s.truncate(w);
             if a.comment.is_none() && s.iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ') {
@@ -1812,7 +1824,8 @@ fn parse_setup(
                     let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
                     // The list may also be one quoted string:
                     // `FILENAME f '("a.dat" "b.dat")'`.
-                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1);
+                    // A wildcard, `FILENAME f 'dir/*.dat'`, names every file that matches.
+                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1 || wildcard(s));
                     if (st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1) || quoted {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
                     } else {
@@ -2864,6 +2877,12 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     };
     if listed > 1 {
         return Err(st.error("INFILE names a list of files, which SAS reads one after another; one data file is read"));
+    }
+    // `INFILE 'dir/*.dat'`, or a member `INFILE d('*.dat')`: SAS reads
+    // every file that matches.
+    let end = if t.get(1).is_some_and(|x| x.is_sym("(")) || t.get(2).is_some_and(|x| x.is_sym("(")) { (2..t.len()).find(|&j| t[j].is_sym(")")).unwrap_or(t.len()) } else { 2.min(t.len()) };
+    if t[1..end].iter().any(|x| matches!(x, Tok::Str(s) if wildcard(s))) {
+        return Err(st.error("INFILE names files by a wildcard, which SAS reads one after another; one data file is read"));
     }
     // Its memory is asked for first: a name may be megabytes long, and a
     // copy that did not fit aborted.
