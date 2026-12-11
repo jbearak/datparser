@@ -17,8 +17,8 @@
   uncommented: `/* FORMAT X flag8.2 Y 8.; */` takes `Y`'s labels away.
   Either kind stays a comment if none of its formats is the setup's, or
   if it names a variable not yet defined, by `INPUT` or an assignment
-  before it: prose such as
-  `/* FORMAT X flag8.2 was added in 2020; */` gave `X` `flag`'s labels.
+  before it: prose such as `/* FORMAT X flag8.2 was added in 2020; */`
+  gave `X` `flag`'s labels.
 * A second `INFILE` naming a list of one other file,
   `INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat');`, is an error, as
   one naming the other file without the brackets was: every such list
