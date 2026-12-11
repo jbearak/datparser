@@ -479,6 +479,22 @@ test_that("a format with decimals keeps the setup's value labels", {
   # Nor is one outside the DATA step skipped with a warning.
   f <- hostile_files("PROC FORMAT; VALUE flag 1='Yes'; RUN; /* FORMAT X COMMA8.2; */ DATA; INPUT X 1;", "1")
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  # With the setup's decimal format, one that also gives a format without
+  # decimals is read whole, as the same statement uncommented is.
+  fmt <- "PROC FORMAT; VALUE flag 1='Yes'; RUN;"
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2; FORMAT Y flag.; /* FORMAT X flag8.2 Y 8.; */"), "11")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  expect_null(attr(df$Y, "labels"))
+  # In prose, the words before a number are names, and each one warns:
+  # its pairs were dropped without a word, and X was labelled.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1; /* FORMAT X flag8.2 was added in 2020; */"), "1")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "FORMAT names was")
+  # A comment of decimal formats with a plain 8.2 still reads only the setup's.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2; FORMAT Y flag.; /* FORMAT X flag8.2 Y 8.2; */"), "11")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  expect_identical(attr(df$Y, "labels"), c(Yes = 1))
 })
 
 test_that("a missing number assigned to a string is refused, and a commented one skipped", {

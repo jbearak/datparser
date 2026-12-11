@@ -11,7 +11,11 @@
   read as `/* FORMAT X flag8.; */` is: it stayed a comment, and `X` had
   none of `flag`'s labels. In a comment whose formats all have
   decimals, only those an earlier `VALUE` defines are read: a SAS
-  format there, such as `COMMA8.2` or `8.2`, takes no labels away.
+  format there, such as `COMMA8.2` or `8.2`, takes no labels away. One
+  that also gives a format without decimals is read whole, as
+  uncommented: `/* FORMAT X flag8.2 Y 8.; */` takes `Y`'s labels away,
+  and prose such as `/* FORMAT X flag8.2 was added in 2020; */` warns
+  that `was`, `added` and `in` are not variables.
 * A second `INFILE` naming a list of one other file,
   `INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat');`, is an error, as
   one naming the other file without the brackets was: every such list
