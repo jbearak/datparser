@@ -316,3 +316,17 @@ test_that("a LABEL before INPUT defines its name for FORMAT's lists", {
   df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
   expect_length(grep("names C", attr(df, "warnings")), 1)
 })
+
+test_that("LABEL's names without = before INPUT take FORMAT's lists, and names INPUT never defines warn once", {
+  setup <- c("PROC FORMAT; VALUE yes 1='Yes'; RUN;", "DATA; LABEL A 'First' B 'Second'; FORMAT _NUMERIC_ yes.; INPUT A 1 B 2;")
+  f <- hostile_files(setup, c("11", "10"))
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$B, "labels"), c(Yes = 1))
+  expect_identical(attr(df$B, "label"), "Second")
+  expect_identical(attr(df$A, "label"), "First")
+  for (setup in c("DATA; LENGTH C 8; LABEL C='Third'; INPUT A 1;", "DATA; LABEL C='Third'; LENGTH C 8; INPUT A 1;")) {
+    f <- hostile_files(setup, "1")
+    df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_length(grep("names C", attr(df, "warnings")), 1)
+  }
+})

@@ -1902,14 +1902,16 @@ fn parse_setup(
                 // In the step, LABEL makes a column of a name not yet
                 // defined, as LENGTH and FORMAT do, so `_NUMERIC_` and
                 // the like in a FORMAT after it take it in. Its names are
-                // the first and each before `=`: a label with stray
-                // quotes holds words that are not names.
+                // read as if `name 'text'` pairs named variables, which
+                // INPUT has yet to define: a word read so that INPUT
+                // never defines is stray-quote text, and adds nothing.
+                // An error is reported where the labels are read.
                 if in_data {
-                    for (i, t) in st.toks.iter().enumerate().skip(1) {
-                        let Tok::Word(name) = t else { continue };
-                        let named = i == 1 || st.toks.get(i + 1).is_some_and(|x| x.is_sym("="));
-                        if named && layout.find(name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
-                            lengths.push((st.loc, name.clone(), layout.vars.len(), "LABEL"));
+                    let mut found = Vec::new();
+                    let _ = parse_label(st, st.src(texts), &layout, true, &mut found);
+                    for (_, name, _) in found {
+                        if layout.find(&name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
+                            lengths.push((st.loc, name, layout.vars.len(), "LABEL"));
                         }
                     }
                 }
@@ -1998,16 +2000,16 @@ fn parse_setup(
         }
     }
     for st in label_statements {
-        parse_label(st, st.src(texts), &layout, &mut labels)?;
+        parse_label(st, st.src(texts), &layout, false, &mut labels)?;
     }
-    let label_named: HashSet<String> = lengths.iter().filter(|n| n.3 == "LABEL").map(|n| n.1.to_ascii_lowercase()).collect();
+    // Names LENGTH or FORMAT gave before INPUT, which `length_order` warns
+    // about if INPUT never defines them.
+    let length_named: HashSet<String> = lengths.iter().filter(|n| n.3 != "LABEL").map(|n| n.1.to_ascii_lowercase()).collect();
     for (loc, name, text) in labels {
         match layout.find(&name) {
             // A blank label takes the label away, as in SAS.
             Some(k) => layout.vars[k].label = if text.bytes().all(|b| b == b' ') { String::new() } else { text },
-            // One the step's LABEL names first is warned about with
-            // LENGTH's.
-            None if label_named.contains(&name.to_ascii_lowercase()) => {}
+            None if length_named.contains(&name.to_ascii_lowercase()) => {}
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: LABEL names {name}, which INPUT does not define")),
         }
     }
@@ -2083,10 +2085,15 @@ fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidt
     let mut placed = vec![false; layout.vars.len()];
     let mut sas: Vec<usize> = Vec::new();
     let mut next = 0;
+    // Each name is warned about once. LABEL's are warned about where the
+    // labels are read, which knows the words that are not names.
+    let mut unknown: HashSet<String> = HashSet::new();
     for (loc, name, defined, what) in lengths {
         let Some(k) = layout.find(name) else {
-            let message = format!("{loc}: {what} names {name}, which INPUT does not define; SAS would make it a column of missing values");
-            warn(warnings, WarningKind::UnknownName, message);
+            if *what != "LABEL" && unknown.insert(name.to_ascii_lowercase()) {
+                let message = format!("{loc}: {what} names {name}, which INPUT does not define; SAS would make it a column of missing values");
+                warn(warnings, WarningKind::UnknownName, message);
+            }
             continue;
         };
         while next < *defined {
@@ -2736,8 +2743,9 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
 }
 
 /// `LABEL name [=] 'text' ...`. `src` is the text of the statement's file;
-/// `layout` has the variables defined so far.
-fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
+/// `layout` has the variables defined so far. With `pairs`, `name 'text'`
+/// pairs are labels whether or not their names are defined.
+fn parse_label(st: &Statement, src: &str, layout: &Layout, pairs: bool, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
     let t = &st.toks;
     let mut i = 1;
     let mut plain_until = 0;
@@ -2754,7 +2762,7 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
         // Without `=`, the name is one of the line's `name 'text'` pairs.
         let pair = (!eq).then_some(name.as_str());
         match t.get(i) {
-            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, pair, &mut plain_until) {
+            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, pair, pairs, &mut plain_until) {
                 Some(last) => {
                     // The text between the first quote and the last, with
                     // no warning: it can change only a variable label
@@ -2780,12 +2788,13 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
 /// that are all `name 'text'` pairs, one or more naming a variable
 /// already defined (counting `pair`, the label's own name when it has no
 /// `=`), are labels without `=` instead (CDC's 1995 `STRTL069 'AG8 ...'`).
+/// With `pairs`, such pairs are labels whatever they name.
 ///
 /// A string before `plain_until` has no stray quotes. When the answer is
 /// no, it is no for every later string before where the search stopped,
 /// which this sets `plain_until` to: what follows each of them is the
 /// same search's tail, so a line of many labels is searched once.
-fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, plain_until: &mut usize) -> Option<usize> {
+fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, pairs: bool, plain_until: &mut usize) -> Option<usize> {
     if i < *plain_until {
         return None;
     }
@@ -2805,7 +2814,8 @@ fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, p
     // name not defined is warned about like any other.
     let labels = rest.len() % 2 == 0
         && rest.chunks(2).all(|p| matches!(p[0], Tok::Word(_)) && matches!(p[1], Tok::Str(_)))
-        && (pair.is_some_and(|n| layout.find(n).is_some())
+        && (pairs
+            || pair.is_some_and(|n| layout.find(n).is_some())
             || rest.chunks(2).any(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some())));
     if !matches!(rest.last(), Some(Tok::Str(_))) || labels {
         *plain_until = j;
