@@ -236,3 +236,59 @@ test_that("a file with a non-ASCII name is read in a C locale, not a file named 
   ))
   expect_true(any(out == "read 1 "), info = paste(out, collapse = "\n"))
 })
+
+test_that("an LRECL that is not one whole number is an error", {
+  # LRECL=1-2 was read as 1, so four bytes gave four records, not two.
+  f <- hostile_files("DATA; INFILE f RECFM=F LRECL=1-2; INPUT X 1;", charToRaw("1234"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "LRECL is not a whole number")
+  f <- hostile_files("DATA; INFILE f LRECL=2*3; INPUT X 1;", "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "LRECL is not a whole number")
+  # A number then the next option is read.
+  f <- hostile_files("DATA; INFILE f RECFM=F LRECL=2 MISSOVER; INPUT X 1;", charToRaw("1234"))
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, c(1L, 3L))
+})
+
+test_that("INFILE FILEVAR= is an error", {
+  # X was read from the data file given, not the file SRC names.
+  setup <- "DATA; INFILE f; INPUT SRC $ 1 @; INFILE f FILEVAR=SRC; INPUT X 2;"
+  f <- hostile_files(setup, c("a1", "b2"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "FILEVAR=")
+  f <- hostile_files("DATA; INFILE f FILEVAR=SRC; INPUT X 2;", c("a1", "b2"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "FILEVAR=")
+  # A file named FILEVAR is read.
+  f <- hostile_files("DATA; INFILE filevar; INPUT X 2;", c("a1", "b2"))
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1:2)
+})
+
+test_that("a VALUE option list left open is an error", {
+  # Its labels were taken as options, and every one was dropped.
+  setup <- c("PROC FORMAT; VALUE f ( 1='one' 2='two';", "DATA; INPUT X 1; FORMAT X f.;")
+  f <- hostile_files(setup, c("1", "2"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "VALUE f: its options")
+  setup <- c("PROC FORMAT; VALUE f (1='one') 2='two';", "DATA; INPUT X 1; FORMAT X f.;")
+  f <- hostile_files(setup, c("1", "2"))
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "VALUE f: its options")
+  setup <- c("PROC FORMAT; VALUE f (MULTILABEL) 1='one' 2='two';", "DATA; INPUT X 1; FORMAT X f.;")
+  f <- hostile_files(setup, c("1", "2"))
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(one = 1, two = 2))
+})
+
+test_that("a compared text that ends in a tab warns", {
+  # The tab is dropped, as a field's trailing tabs and blanks are, so
+  # the record "A " matches 'A<tab>' where SAS's would not.
+  f <- hostile_files("DATA; INPUT S $ 1-2; IF S = 'A\t' THEN DELETE;", c("A ", "B "))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "ends in a tab", class = "datparser_fixed_width_warning")
+  expect_identical(df$S, "B")
+  f <- hostile_files("DATA; INPUT S $ 1-2; IF S IN ('C', 'A\t') THEN S = 'Z';", c("A ", "B "))
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "ends in a tab", class = "datparser_fixed_width_warning")
+  # Trailing blanks do not warn.
+  f <- hostile_files("DATA; INPUT S $ 1-2; IF S = 'A ' THEN DELETE;", c("A ", "B "))
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  # So does a commented recode the reader runs.
+  f <- hostile_files("DATA; INPUT S $ 1-2; /* IF S = 'A\t' THEN S = ''; */", c("A ", "B "))
+  expect_warning(
+    df <- read_fixed_width(f[["data"]], f[["setup"]], include_commented_recodes = TRUE),
+    "ends in a tab", class = "datparser_fixed_width_warning"
+  )
+  expect_identical(df$S, c("", "B"))
+})

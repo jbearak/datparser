@@ -2113,6 +2113,20 @@ fn macro_in_quotes(st: &Statement, src: &str, warnings: &mut Vec<FixedWidthWarni
     }
 }
 
+/// Warn when a text an IF compares or assigns ends in a tab or other
+/// white space that is not a blank. The reader drops it, as it drops a
+/// field's, so `S = 'A<tab>'` holds for the field `A `; SAS keeps it.
+fn white_in_text(st: &Statement, warnings: &mut Vec<FixedWidthWarning>) {
+    let ends_white = |s: &str| s.as_bytes().iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ');
+    if st.toks.iter().any(|t| matches!(t, Tok::Str(s) if ends_white(s))) {
+        let message = format!(
+            "{}: a quoted text ends in a tab or other white space that is not a blank; it is compared without it, as fields are, where SAS keeps it",
+            st.loc
+        );
+        warn(warnings, WarningKind::SkippedStatement, message);
+    }
+}
+
 /// Warn that `INPUT` reads the record of an `INPUT` before it that did
 /// not hold it with `@`, where SAS would read the next record.
 fn warn_unheld(st: &Statement, warnings: &mut Vec<FixedWidthWarning>) {
@@ -2250,6 +2264,7 @@ fn commented_unit(unit: &Unit, src: &str, layout: &mut Layout) {
             Ok(a) => {
                 // A text it compares warns as the live rule's does.
                 macro_in_quotes(st, src, &mut layout.comment_warnings);
+                white_in_text(st, &mut layout.comment_warnings);
                 layout.assigns.push(a);
             }
             Err(why) => {
@@ -2434,10 +2449,17 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         warn(warnings, WarningKind::SkippedValueLabel, format!("{}: skipped character format ${name}: Stata labels only numbers", st.loc));
         return Ok(());
     }
-    // Options in parentheses, such as (MULTILABEL).
+    // Options in parentheses, such as (MULTILABEL). A list left open,
+    // or holding a label, would take the labels for options.
     if t.get(i).is_some_and(|x| x.is_sym("(")) {
         while i < t.len() && !t[i].is_sym(")") {
+            if matches!(t[i], Tok::Str(_)) {
+                break;
+            }
             i += 1;
+        }
+        if !t.get(i).is_some_and(|x| x.is_sym(")")) {
+            return Err(st.error(&format!("VALUE {name}: its options in parentheses have no closing )")));
         }
         i += 1;
     }
@@ -2558,8 +2580,10 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             match t.get(i + 2) {
-                // `LRECL=1oops` lexes as 1 and a word.
-                Some(Tok::Num(n)) if !t.get(i + 3).is_some_and(|x| matches!(x, Tok::Word(_)) && st.spans[i + 3].start == st.spans[i + 2].end) => {
+                // `LRECL=1oops` lexes as 1 and a word, and `LRECL=1-2` as
+                // 1, `-` and 2: only the statement's end or the next
+                // option may follow the number.
+                Some(Tok::Num(n)) if t.get(i + 3).is_none_or(|x| matches!(x, Tok::Word(_)) && st.spans[i + 3].start > st.spans[i + 2].end) => {
                     let l: usize = n.parse().map_err(|_| st.error("LRECL is not a whole number"))?;
                     // Records of no bytes would read every field as blank.
                     if l == 0 {
@@ -2572,6 +2596,10 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
                 }
                 _ => return Err(st.error("LRECL is not a whole number")),
             }
+        }
+        // SAS reads the file a variable names, record by record.
+        if option("FILEVAR") {
+            return Err(st.error("INFILE's FILEVAR= reads the files a variable names; one data file is read"));
         }
         if t[i].is_word("RECFM") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             fixed = t.get(i + 2).is_some_and(|x| x.is_word("F") || x.is_word("FB"));
@@ -2953,6 +2981,7 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     };
     let action = &t[then + 1..];
     if action.len() == 1 && action[0].is_word("DELETE") {
+        white_in_text(st, warnings);
         layout.deletes.push(cond);
         layout.delete_reads.push(layout.reach);
         return Ok(IfKind::Delete);
@@ -2973,6 +3002,7 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
         (Const::Num(_), true) => return Err(st.error(&format!("IF assigns a number to the string {}", var.name))),
         _ => {}
     }
+    white_in_text(st, warnings);
     layout.assigns.push(Assign { loc: st.loc, target, cond, value, comment: None });
     Ok(IfKind::Assign)
 }

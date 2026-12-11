@@ -2,6 +2,18 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* An `LRECL` followed by anything but the next option is an error.
+  `LRECL=1-2` was read as `LRECL=1`, so `RECFM=F` split the file into
+  records of one byte.
+* `INFILE ... FILEVAR=` is an error. The values were read from `file`,
+  not from the files the variable names.
+* A `VALUE` whose options in parentheses have no `)` before its first
+  label is an error. `VALUE f ( 1='one' 2='two';` took the labels for
+  options and dropped them all.
+* A text that `IF` compares or assigns and that ends in a tab, or in
+  other white space that is not a blank, warns. The reader drops the
+  tab, as it drops a field's trailing tabs, so `IF S = 'A<tab>' THEN
+  DELETE` deletes the record `A `, which SAS keeps.
 * Texts are compared as SAS compares them, the shorter padded with
   blanks: a string `A` followed by byte 1 was above `'A'`, and is now
   below it.
