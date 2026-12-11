@@ -1719,6 +1719,9 @@ fn a_character_format_before_input_warns() {
     assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT gives LENGTH a character format")), "{:?}", g.warnings);
     let g = read("DATA; FORMAT S 3. S $CHAR1.; INPUT S $ 1-2;", "AB\n", Recodes::Setup);
     assert!(!g.warnings.iter().any(|w| w.1.contains("character format")), "{:?}", g.warnings);
+    // A list in one step's LENGTH says nothing of the next step's names.
+    let g = read("DATA; LENGTH S1-S3 $ 2; INPUT A 1; DATA; FORMAT B $CHAR1.; INPUT B $ 1-2;", "AB\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT gives B a character format")), "{:?}", g.warnings);
 }
 
 #[test]
@@ -2376,4 +2379,7 @@ fn a_library_named_again_is_the_same_library() {
     );
     let g = read(&setup, "1\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("VALUE f1 is defined")), "{:?}", &g.warnings[..3]);
+    let setup = format!("PROC FORMAT LIBRARY='{a}'; {values} RUN; PROC FORMAT LIBRARY='{a}'; {values} RUN; DATA; INPUT X 1;");
+    let g = read(&setup, "1\n", Recodes::Setup);
+    assert!(!g.warnings.iter().any(|w| w.1.contains("is defined in LIBRARY")), "{:?}", &g.warnings[..g.warnings.len().min(3)]);
 }

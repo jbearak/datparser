@@ -1618,6 +1618,9 @@ fn parse_setup(
                 in_other_proc = false;
                 in_data = true;
                 saw_data = true;
+                // A string's LENGTH in another step sets no length here.
+                text_lengths.clear();
+                text_length_lists = false;
                 step_input = false;
                 continue;
             }
