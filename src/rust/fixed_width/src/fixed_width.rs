@@ -8,7 +8,8 @@
 //! selection (`IF v < n THEN DELETE; ELSE INPUT ...`), `LABEL`, `FORMAT`,
 //! and two forms of data-step assignment (`IF cond THEN v = constant`
 //! and `v = INPUT(s, w.)`). Other statements are skipped with a warning,
-//! except numeric `LENGTH`, which is skipped without one (ADR 0030).
+//! except numeric `LENGTH`, which is skipped without one (ADR 0030)
+//! unless a value read needs more bytes than it gives.
 //! A setup may come as several files (2002), read in order as one, and
 //! its `PROC FORMAT` and `FORMAT` may be commented out (2006 to 2019).
 //! Plan 0009 and ADR 0018 give the rules and the reasons. Commented-out
@@ -181,6 +182,9 @@ struct ColumnScan {
     /// String fields of a UTF-8 file that its columns cut inside a
     /// character, and the record number of the first.
     cut: (usize, usize),
+    /// Numbers that need more bytes than the variable's `LENGTH`, and
+    /// the record number of the first.
+    inexact: (usize, usize),
 }
 
 /// Read the variables `cols` of every kept record, record by record (a
@@ -196,7 +200,7 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
         } else {
             None
         };
-        out.push(ColumnScan { k, stats: Stats::default(), strings, bad: (0, 0), nul: (0, 0), cut: (0, 0) });
+        out.push(ColumnScan { k, stats: Stats::default(), strings, bad: (0, 0), nul: (0, 0), cut: (0, 0), inexact: (0, 0) });
     }
     for rec in kept {
         for c in &mut out {
@@ -229,6 +233,12 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
                             c.bad.1 = rec.number;
                         }
                         c.bad.0 += 1;
+                    }
+                    if code == NOT_MISSING && !fits(v, vars[c.k].bytes) {
+                        if c.inexact.0 == 0 {
+                            c.inexact.1 = rec.number;
+                        }
+                        c.inexact.0 += 1;
                     }
                     c.stats.add(v, code);
                 }
@@ -372,7 +382,29 @@ impl<'d> FixedWidth<'d> {
                 return Err(too_much("selecting the records"));
             }
         }
-        let kept: Vec<Rec> = records.into_iter().filter(|r| program.keep(&data, r)).collect();
+        // The column a record must reach: for one kept, the last any
+        // variable reads; for one dropped, the last read before the
+        // DELETE that drops it. SAS's default FLOWOVER reads a short
+        // record's missing fields from the next line.
+        let lrecl_cut = |c: usize| program.layout.lrecl.map_or(c, |l| c.min(l));
+        let mut reach = Vec::with_capacity(n + 1);
+        reach.push(0);
+        for v in &program.layout.vars {
+            reach.push(reach[reach.len() - 1].max(v.cols.map_or(0, |(_, e)| e)));
+        }
+        let mut short_dropped = 0usize;
+        let kept: Vec<Rec> = records
+            .into_iter()
+            .filter(|r| match program.dropped_by(&data, r) {
+                None => true,
+                Some(i) => {
+                    if r.end - r.start < lrecl_cut(reach[program.layout.delete_reads[i]]) {
+                        short_dropped += 1;
+                    }
+                    false
+                }
+            })
+            .collect();
         let costs = program.costs(&Lengths::new(&kept));
         let cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(costs[k]));
         if cost > allowance {
@@ -383,8 +415,8 @@ impl<'d> FixedWidth<'d> {
         }
         let layout = &program.layout;
         let last_col = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().unwrap_or(0);
-        let last_col = layout.lrecl.map_or(last_col, |l| last_col.min(l));
-        let short = kept.iter().filter(|r| r.end - r.start < last_col).count();
+        let last_col = lrecl_cut(last_col);
+        let short = kept.iter().filter(|r| r.end - r.start < last_col).count() + short_dropped;
         if short > 0 {
             warn(
                 &mut data_warnings,
@@ -401,6 +433,7 @@ impl<'d> FixedWidth<'d> {
         let mut bad: Vec<(usize, usize)> = vec![(0, 0); n];
         let mut nul: Vec<(usize, usize)> = vec![(0, 0); n];
         let mut cut: Vec<(usize, usize)> = vec![(0, 0); n];
+        let mut inexact: Vec<(usize, usize)> = vec![(0, 0); n];
         let cols: Vec<usize> = (0..n).filter(|&k| wanted[k]).collect();
         let small = kept.len().saturating_mul(cols.len()) < SCAN_PARALLEL && !crate::threads::small_for_tests();
         let workers = if small { 1 } else { crate::threads::resolve(0).min(cols.len()).max(1) };
@@ -425,6 +458,7 @@ impl<'d> FixedWidth<'d> {
             bad[c.k] = c.bad;
             nul[c.k] = c.nul;
             cut[c.k] = c.cut;
+            inexact[c.k] = c.inexact;
         }
         for (k, &(count, first)) in bad.iter().enumerate() {
             if count > 0 {
@@ -452,6 +486,20 @@ impl<'d> FixedWidth<'d> {
                     format!(
                         "{}: {count} values have a character cut by the field's columns, shown as U+FFFD (the first in record {first} of the data file)",
                         layout.vars[k].name
+                    ),
+                );
+            }
+        }
+        for (k, &(count, first)) in inexact.iter().enumerate() {
+            if count > 0 {
+                let var = &layout.vars[k];
+                warn(
+                    &mut data_warnings,
+                    WarningKind::SkippedStatement,
+                    format!(
+                        "{}: {count} values need more than the {} bytes LENGTH gives it, so SAS would store them less precisely; \
+                         they are read in full (the first in record {first} of the data file)",
+                        var.name, var.bytes
                     ),
                 );
             }
@@ -1223,6 +1271,8 @@ struct Var {
     from: Option<(usize, usize)>,
     label: String,
     format: Option<String>,
+    /// The bytes a numeric `LENGTH` gives a number, 3 to 8.
+    bytes: u8,
 }
 
 /// `IF cond THEN target = value`, in setup order.
@@ -1252,6 +1302,9 @@ struct Layout {
     infile_name: String,
     /// Conditions under which a record is dropped.
     deletes: Vec<Cond>,
+    /// Per condition in `deletes`, the number of variables defined
+    /// before it: the fields read from a record it drops.
+    delete_reads: Vec<usize>,
     assigns: Vec<Assign>,
     /// Variables made by `INPUT(...)`, with the number of `assigns`
     /// before their statement.
@@ -1374,10 +1427,13 @@ fn parse_setup(
     // before it and of `lengths` before it: `_NUMERIC_` and the like are
     // those variables.
     let mut formats: Vec<FormatPair> = Vec::new();
-    // Names a numeric LENGTH in the DATA step gave before INPUT defined
-    // them, with the number of variables defined then: SAS makes them
-    // columns, in that place.
-    let mut lengths: Vec<(Loc, String, usize)> = Vec::new();
+    // Names a numeric LENGTH or a FORMAT in the DATA step gave before
+    // INPUT defined them, with the number of variables defined then and
+    // the statement: SAS makes them columns, in that place.
+    let mut lengths: Vec<Named> = Vec::new();
+    // The bytes each numeric LENGTH gives, by lower-case name; `None`
+    // for DEFAULT=.
+    let mut sizes: Vec<(Option<String>, usize)> = Vec::new();
     // The library of this PROC FORMAT step (`LIBRARY=`), in upper case,
     // and that of each format defined.
     let mut library = String::from("WORK.FORMATS");
@@ -1433,6 +1489,11 @@ fn parse_setup(
             return Err(st.error("%MACRO: macro definitions are not supported"));
         }
         let was_after_delete = std::mem::take(&mut after_delete);
+        // Statements whose texts are read: labels, value labels and the
+        // texts IF compares and assigns.
+        if matches!(head.as_str(), "LABEL" | "VALUE" | "IF") || head.is_empty() {
+            macro_in_quotes(st, st.src(texts), warnings);
+        }
         match head.as_str() {
             // FILENAME's record options would apply to an INFILE naming
             // its fileref; only INFILE's are read.
@@ -1471,6 +1532,7 @@ fn parse_setup(
             "LENGTH" if !st.toks.iter().any(|t| t.is_sym("$")) => {
                 if in_data {
                     length_names(st, &layout, &mut lengths);
+                    length_bytes(st, &mut sizes);
                 }
                 continue;
             }
@@ -1581,7 +1643,21 @@ fn parse_setup(
             // Read once every INPUT is: telling a label with stray quotes
             // from labels without `=` takes the variables' names.
             "LABEL" => label_statements.push(st),
-            "FORMAT" => parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?,
+            "FORMAT" => {
+                let from = formats.len();
+                parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?;
+                // In the step, FORMAT makes a column of a name not yet
+                // defined, as LENGTH does.
+                if in_data {
+                    for (loc, name, _, _) in &formats[from..] {
+                        let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
+                        let named = |n: &Named| n.1.eq_ignore_ascii_case(name);
+                        if !list && layout.find(name).is_none() && !lengths.iter().any(named) {
+                            lengths.push((*loc, name.clone(), layout.vars.len(), "FORMAT"));
+                        }
+                    }
+                }
+            }
             "IF" if saw_input => match parse_if(st, &mut layout, warnings)? {
                 IfKind::Delete => after_delete = true,
                 IfKind::Assign | IfKind::Skipped => {}
@@ -1602,8 +1678,21 @@ fn parse_setup(
             format!("INPUT reads {name} more than once; it keeps its first position and the values of its last columns"),
         );
     }
+    // SAS sets these in every step and never writes them to the data set.
+    for v in layout.vars.iter().filter(|v| v.name.eq_ignore_ascii_case("_N_") || v.name.eq_ignore_ascii_case("_ERROR_")) {
+        let message = format!("{} is an automatic variable, which SAS would not write to the data set; it is a column here", v.name);
+        warn(warnings, WarningKind::SkippedStatement, message);
+    }
     overlaps(&layout, warnings);
     length_order(&layout, &lengths, warnings);
+    // The last LENGTH to name a number decides; DEFAULT= gives the rest.
+    let default = sizes.iter().rev().find(|s| s.0.is_none()).map(|s| s.1);
+    let named: HashMap<&str, usize> = sizes.iter().filter_map(|(n, b)| n.as_deref().map(|n| (n, *b))).collect();
+    for v in layout.vars.iter_mut().filter(|v| !v.is_str) {
+        let b = named.get(v.name.to_ascii_lowercase().as_str()).copied().or(default).unwrap_or(8);
+        // SAS stores numbers in 3 to 8 bytes outside the mainframe.
+        v.bytes = if (3..8).contains(&b) { b as u8 } else { 8 };
+    }
     // Records are cut at LRECL, so columns past it are always blank.
     if let Some(l) = layout.lrecl {
         let past = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().filter(|&e| e > l);
@@ -1616,7 +1705,8 @@ fn parse_setup(
     }
     for (loc, name, text) in labels {
         match layout.find(&name) {
-            Some(k) => layout.vars[k].label = text,
+            // A blank label takes the label away, as in SAS.
+            Some(k) => layout.vars[k].label = if text.bytes().all(|b| b == b' ') { String::new() } else { text },
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: LABEL names {name}, which INPUT does not define")),
         }
     }
@@ -1631,7 +1721,7 @@ fn parse_setup(
     // Per variable a LENGTH named before INPUT defined it, the first such
     // place in `lengths`.
     let mut length_at: HashMap<usize, usize> = HashMap::new();
-    for (i, (_, name, _)) in lengths.iter().enumerate() {
+    for (i, (_, name, _, _)) in lengths.iter().enumerate() {
         if let Some(k) = layout.find(name) {
             length_at.entry(k).or_insert(i);
         }
@@ -1669,8 +1759,9 @@ fn parse_setup(
         match layout.find(&name) {
             Some(k) if decided[k] => {}
             Some(k) => (layout.vars[k].format, decided[k]) = (fmt, true),
-            // A name that loses a format it never had loses nothing.
-            None if fmt.is_none() => {}
+            // A name that loses a format it never had loses nothing; one
+            // the step's FORMAT names is warned about with LENGTH's.
+            None if fmt.is_none() || lengths.iter().any(|n| n.3 == "FORMAT" && n.1.eq_ignore_ascii_case(&name)) => {}
             None => unknown.push(format!("{loc}: FORMAT names {name}, which INPUT does not define")),
         }
     }
@@ -1686,13 +1777,13 @@ fn parse_setup(
 /// one `INPUT` never defines is a column of `.` in SAS, missing here; and
 /// SAS orders the columns as they are first named, here as `INPUT`
 /// defines them.
-fn length_order(layout: &Layout, lengths: &[(Loc, String, usize)], warnings: &mut Vec<FixedWidthWarning>) {
+fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidthWarning>) {
     let mut placed = vec![false; layout.vars.len()];
     let mut sas: Vec<usize> = Vec::new();
     let mut next = 0;
-    for (loc, name, defined) in lengths {
+    for (loc, name, defined, what) in lengths {
         let Some(k) = layout.find(name) else {
-            let message = format!("{loc}: LENGTH names {name}, which INPUT does not define; SAS would make it a column of missing values");
+            let message = format!("{loc}: {what} names {name}, which INPUT does not define; SAS would make it a column of missing values");
             warn(warnings, WarningKind::UnknownName, message);
             continue;
         };
@@ -1710,10 +1801,33 @@ fn length_order(layout: &Layout, lengths: &[(Loc, String, usize)], warnings: &mu
     }
     // Only the variables LENGTH named can be out of place.
     if sas.iter().enumerate().any(|(i, &k)| i != k) {
-        let message = "LENGTH names variables before INPUT defines them, in another order: SAS orders the columns as LENGTH names them; \
+        let message = "LENGTH or FORMAT names variables before INPUT defines them, in another order: SAS orders the columns as they are first named; \
                        here they are in the order INPUT defines them"
             .to_string();
         warn(warnings, WarningKind::SkippedStatement, message);
+    }
+}
+
+/// Warn about a double-quoted string that holds `%name` or `&name`: SAS
+/// resolves a macro call or variable there, where it is read as written.
+fn macro_in_quotes(st: &Statement, src: &str, warnings: &mut Vec<FixedWidthWarning>) {
+    let name = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_');
+    for (tok, span) in st.toks.iter().zip(&st.spans) {
+        let Tok::Str(s) = tok else { continue };
+        if src.as_bytes().get(span.start) != Some(&b'"') {
+            continue;
+        }
+        let b = s.as_bytes();
+        if let Some(at) = (0..b.len()).find(|&i| matches!(b[i], b'%' | b'&') && name(b.get(i + 1))) {
+            let end = (at + 1..b.len()).find(|&i| !(b[i].is_ascii_alphanumeric() || b[i] == b'_')).unwrap_or(b.len()).min(at + 33);
+            let message = format!(
+                "{}: the double-quoted text holds {}, which SAS would resolve as a macro reference; it is read as written",
+                st.loc,
+                &s[at..end]
+            );
+            warn(warnings, WarningKind::SkippedStatement, message);
+            return;
+        }
     }
 }
 
@@ -2144,6 +2258,10 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
             let message = format!("{}: INFILE's TERMSTR is ignored; records end at LF or CRLF, or at CR in a file with no LF", st.loc);
             warn(warnings, WarningKind::SkippedStatement, message);
         }
+        // SAS moves what follows a tab to the next multiple of 8, plus 1.
+        if i > 1 && t[i].is_word("EXPANDTABS") {
+            warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's EXPANDTABS is ignored; a tab is read as one byte", st.loc));
+        }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             match t.get(i + 2) {
                 // `LRECL=1oops` lexes as 1 and a word.
@@ -2265,7 +2383,7 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
             }
             None => {
                 layout.by_name.insert(name.to_ascii_lowercase(), layout.vars.len());
-                layout.vars.push(Var { name, is_str, cols: Some((start, end)), from: None, label: String::new(), format: None });
+                layout.vars.push(Var { name, is_str, cols: Some((start, end)), from: None, label: String::new(), format: None, bytes: 8 });
             }
         }
     }
@@ -2384,6 +2502,11 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
     })
 }
 
+/// A name a numeric `LENGTH` or a `FORMAT` gives before `INPUT` defines
+/// it: where, the name, the number of variables defined then, and the
+/// statement.
+type Named = (Loc, String, usize, &'static str);
+
 /// A `FORMAT` pair: where, the name, its format, and the variables
 /// defined before it (by INPUT, and by the `LENGTH` names before it).
 type FormatPair = (Loc, String, Option<String>, (usize, usize));
@@ -2391,7 +2514,7 @@ type FormatPair = (Loc, String, Option<String>, (usize, usize));
 /// The names a numeric `LENGTH name ... n ...` gives that no variable has
 /// yet, each with the number of variables defined: SAS makes each a
 /// column there, before those INPUT defines after it.
-fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<(Loc, String, usize)>) {
+fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<Named>) {
     let t = &st.toks;
     for i in 1..t.len() {
         if let Tok::Word(name) = &t[i] {
@@ -2399,8 +2522,34 @@ fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<(Loc, String, usi
             if t.get(i + 1).is_some_and(|x| x.is_sym("=")) || layout.find(name).is_some() {
                 continue;
             }
-            out.push((st.loc, name.clone(), layout.vars.len()));
+            out.push((st.loc, name.clone(), layout.vars.len(), "LENGTH"));
         }
+    }
+}
+
+/// The bytes a numeric `LENGTH a b 4 c 3 DEFAULT=5` gives each name, in
+/// lower case, and `None` with `DEFAULT=`'s.
+fn length_bytes(st: &Statement, out: &mut Vec<(Option<String>, usize)>) {
+    let t = &st.toks;
+    let mut names: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < t.len() {
+        match &t[i] {
+            Tok::Word(w) if w.eq_ignore_ascii_case("DEFAULT") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) => {
+                if let Some(Tok::Num(n)) = t.get(i + 2) {
+                    out.extend(n.parse().ok().map(|b| (None, b)));
+                }
+                i += 3;
+                continue;
+            }
+            Tok::Word(w) => names.push(w.to_ascii_lowercase()),
+            Tok::Num(n) => {
+                let b: Option<usize> = n.parse().ok();
+                out.extend(names.drain(..).filter_map(|name| b.map(|b| (Some(name), b))));
+            }
+            _ => {}
+        }
+        i += 1;
     }
 }
 
@@ -2502,6 +2651,7 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     let action = &t[then + 1..];
     if action.len() == 1 && action[0].is_word("DELETE") {
         layout.deletes.push(cond);
+        layout.delete_reads.push(layout.vars.len());
         return Ok(IfKind::Delete);
     }
     let (name, value) = match action {
@@ -2693,7 +2843,7 @@ fn parse_assign_input(st: &Statement, layout: &mut Layout, warnings: &mut Vec<Fi
     }
     let made = layout.vars.len();
     layout.by_name.insert(name.to_ascii_lowercase(), made);
-    layout.vars.push(Var { name: name.clone(), is_str: false, cols: None, from: Some((src, width)), label: String::new(), format: None });
+    layout.vars.push(Var { name: name.clone(), is_str: false, cols: None, from: Some((src, width)), label: String::new(), format: None, bytes: 8 });
     layout.made.push((made, layout.assigns.len()));
     Ok(())
 }
@@ -2938,6 +3088,31 @@ fn field<'d>(data: &'d [u8], rec: &Rec, (start, end): (usize, usize)) -> &'d [u8
     let a = (rec.start.saturating_add(start - 1)).min(rec.end);
     let b = (rec.start.saturating_add(end)).min(rec.end);
     data[a..b].trim_ascii()
+}
+
+/// Whether SAS stores `v` exactly in `bytes` bytes: it keeps the first
+/// bytes of the double, so the rest must be zero.
+fn fits(v: f64, bytes: u8) -> bool {
+    let dropped = 8 * u32::from(8 - bytes.min(8));
+    dropped == 0 || v.to_bits() & ((1u64 << dropped) - 1) == 0
+}
+
+/// `a` against `b` as SAS compares texts: the shorter padded with blanks.
+fn padded_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    let n = a.len().min(b.len());
+    a[..n].cmp(&b[..n]).then_with(|| {
+        let blank = |tail: &[u8]| tail.iter().find(|&&c| c != b' ').map_or(std::cmp::Ordering::Equal, |&c| c.cmp(&b' '));
+        if a.len() > n {
+            blank(&a[n..])
+        } else {
+            blank(&b[n..]).reverse()
+        }
+    })
+}
+
+/// The most blanks in a row in `s`.
+fn longest_blank_run(s: &[u8]) -> usize {
+    s.split(|&c| c != b' ').map(<[u8]>::len).max().unwrap_or(0)
 }
 
 /// A numeric field: value, missing code, and whether it was not a number.
@@ -3213,15 +3388,21 @@ impl Program {
                     Const::Str(s) if target == Some(*var) => lens.rows().saturating_mul(s.len().min(self.assigned[*var])),
                     _ => 0,
                 };
+                // A value shorter than the text is compared with blanks to
+                // the text's next non-blank ([`padded_cmp`]).
+                let text = match value {
+                    Const::Str(s) => text.saturating_add(lens.rows().saturating_mul(longest_blank_run(s))),
+                    _ => text,
+                };
                 lens.rows().saturating_add(self.field_bytes(*var, lens)).saturating_add(text)
             }
             Cond::And(cs) | Cond::Or(cs) => cs.iter().fold(0usize, |sum, c| sum.saturating_add(self.cond_cost(c, lens, target))),
         }
     }
 
-    /// Whether a record is kept: no `IF ... THEN DELETE` holds for it.
-    fn keep(&self, data: &[u8], rec: &Rec) -> bool {
-        !self.layout.deletes.iter().any(|c| self.test(data, rec, c, None))
+    /// The first `IF ... THEN DELETE` that drops a record, if any.
+    fn dropped_by(&self, data: &[u8], rec: &Rec) -> Option<usize> {
+        self.layout.deletes.iter().position(|c| self.test(data, rec, c, None))
     }
 
     /// The raw value of variable `k`: its field, or its `INPUT(...)`;
@@ -3314,7 +3495,7 @@ impl Program {
                     _ => self.base(data, rec, *var).0,
                 };
                 let ord = match (v, value) {
-                    (Val::Str(s), Const::Str(t)) => s.cmp(t.as_slice()),
+                    (Val::Str(s), Const::Str(t)) => padded_cmp(s, t),
                     (Val::Num(x, c), Const::Num(y)) => order((x, c), (*y, NOT_MISSING)),
                     (Val::Num(x, c), Const::Missing(m)) => order((x, c), (0.0, *m)),
                     _ => return false,
