@@ -845,6 +845,21 @@ fn quoted_list(s: &str) -> usize {
     n
 }
 
+/// How many files a list in parentheses names, from just inside its `(`
+/// to its `)`: each quoted name one, and each fileref, `('a.dat' b)`, one
+/// or, if a `FILENAME` gives it a list, two.
+fn list_members(t: &[Tok], concatenated: &HashSet<String>) -> usize {
+    t.iter()
+        .take_while(|x| !x.is_sym(")"))
+        .map(|x| match x {
+            Tok::Str(_) => 1,
+            Tok::Word(w) if concatenated.contains(&w.to_ascii_uppercase()) => 2,
+            Tok::Word(_) => 1,
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Whether a file name holds `*` or `?`, which SAS matches against the
 /// files there, as a shell does. No Windows path can hold them.
 fn wildcard(s: &str) -> bool {
@@ -1842,7 +1857,9 @@ fn parse_setup(
                 // `FILENAME f LIST` only shows it.
                 if let (Some(Tok::Word(fileref)), false) = (st.toks.get(1), st.toks.get(2).is_some_and(|x| x.is_word("LIST"))) {
                     let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
-                    let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
+                    // A member may be a fileref too, `('a.dat' b)`, and
+                    // one that names a list counts for its files.
+                    let files = list_members(&st.toks[(open + 1).min(st.toks.len())..], &layout.concatenated);
                     // The list may also be one quoted string:
                     // `FILENAME f '("a.dat" "b.dat")'`.
                     // A wildcard, `FILENAME f 'dir/*.dat'` or `('dir/*.dat')`,
@@ -2916,7 +2933,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     // `INFILE ('a.dat' 'b.dat')`, or the list in one quoted string: SAS
     // reads each file, one after the other.
     let listed = match t.get(1) {
-        Some(x) if x.is_sym("(") => t[2..].iter().take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count(),
+        Some(x) if x.is_sym("(") => list_members(&t[2..], &layout.concatenated),
         Some(Tok::Str(s)) => quoted_list(s),
         _ => 0,
     };

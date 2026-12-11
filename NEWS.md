@@ -6,7 +6,8 @@
   or `INFILE '("a.dat" "b.dat")'`, is an error, and so is one naming a
   fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. So is a
   wildcard in either, `INFILE 'dir/*.dat'`. SAS reads every file; only
-  `file` was read.
+  `file` was read. A list may name a fileref, `INFILE ('a.dat' b)` or
+  `FILENAME c ('a.dat' b)`: such a list was read as `a.dat` alone.
 * A commented `FORMAT` with decimals, `/* FORMAT X flag8.2; */`, is
   read as `/* FORMAT X flag8.; */` is: it stayed a comment, and `X` had
   none of `flag`'s labels. In a comment whose formats all have
