@@ -9,8 +9,8 @@
   one blank.
 * A short record that `IF ... THEN DELETE` drops after `INPUT` read
   past its end counts in the short-records warning. SAS's default
-  `FLOWOVER` reads the missing fields from the next line, so the next
-  record is not what SAS reads; it was dropped without a word.
+  `FLOWOVER` reads the missing fields from the next line, so the
+  records after it differ from SAS's; it was dropped without a word.
 * A `FORMAT` in the DATA step that names a variable before `INPUT`
   defines it, or one `INPUT` never defines, warns as `LENGTH` does:
   SAS makes the column there.
