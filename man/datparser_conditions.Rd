@@ -38,7 +38,13 @@ and the first record;
 \item string fields holding a NUL byte, where R ends the string, with how
 many and the first record;
 \item string fields of a UTF-8 data file whose columns cut a character,
-which shows as \code{U+FFFD}, with how many and the first record;
+which shows as \code{U+FFFD}, with how many and the first record, and a
+text \code{IF} assigns that the string's columns cut inside a character,
+which is dropped;
+\item string fields that are a lone \code{.}, which SAS reads as blank and
+the reader keeps, when an \code{IF} compares that variable with a text
+for which the two differ, with how many and the first record (every
+record is counted, kept or not);
 \item an \code{INPUT} column past \code{LRECL}, which is always blank;
 \item records shorter than the last column \code{INPUT} reads (or than
 \code{LRECL}, if that is smaller), which often

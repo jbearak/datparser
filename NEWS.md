@@ -2,6 +2,28 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* An `INFILE` that names a list of files, `INFILE ('a.dat' 'b.dat')`
+  or `INFILE '("a.dat" "b.dat")'`, is an error, and so is one naming a
+  fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. So is a
+  wildcard in either, `INFILE 'dir/*.dat'`. SAS reads every file; only
+  `file` was read.
+* A text that `IF` assigns warns when the string's length cuts it inside
+  a UTF-8 character, which is dropped: `S = 'é'` made a one-column `S`
+  blank without a word.
+* A string field that is a lone `.` warns when an `IF` compares that
+  variable with a text for which `.` and blank differ. SAS's column
+  input reads it as blank, so `IF S = ' ' THEN DELETE;` drops the
+  record in SAS and kept it here without a word. The value stays `.`,
+  as asciiSetupReader reads it.
+* A `FORMAT` with decimals keeps the setup's value labels: `FORMAT X
+  flag8.2;` dropped `flag`'s labels, where `flag8.` kept them.
+* `IF` setting a string to a missing number, such as `S = .A`, is an
+  error, as setting it to any other number is. It made `S` blank. A
+  commented recode that does is skipped with a warning.
+* A numeric `LENGTH` naming a variable that a later `INPUT` reads as a
+  string, `LENGTH S 8; INPUT S $ 1;`, is an error, as it is in SAS.
+* An `INPUT(S, w.)` width outside 1 to 32 is an error. `INPUT(S, 0.)`
+  gave missing values without a word.
 * A `LABEL` before `INPUT` no longer silences the warning that a
   character `FORMAT` after it, such as `$CHAR1.`, sets the string's
   length in SAS: `LABEL S='Code'; FORMAT S $CHAR1.; INPUT S $ 1-2;`

@@ -430,6 +430,60 @@ impl<'d> FixedWidth<'d> {
                 return Err(too_much("selecting the records"));
             }
         }
+        // String fields of a lone `.` that a condition compares as it
+        // would not compare a blank: SAS's column input reads them as
+        // blank, so its rows or values may differ.
+        // Those of the columns asked for, and of every record selection.
+        let mut dot_vars = Vec::new();
+        // A column `INPUT(S, w.)` makes reads `S`.
+        let mut needed = wanted.clone();
+        for v in program.layout.vars.iter().zip(&wanted).filter(|(_, &w)| w).map(|(v, _)| v) {
+            if let Some((src, _)) = v.from {
+                needed[src] = true;
+            }
+        }
+        let sets = program.steps.iter().zip(&needed).filter(|(_, &w)| w).flat_map(|(s, _)| s).filter_map(|s| match s {
+            Step::Set { cond, .. } => Some(cond),
+            Step::Recode(_) => None,
+        });
+        for c in program.layout.deletes.iter().chain(sets) {
+            c.dot_vars(&mut dot_vars);
+        }
+        dot_vars.sort_unstable();
+        dot_vars.dedup();
+        let dot_vars: Vec<(usize, (usize, usize))> = dot_vars.into_iter().filter_map(|k| program.layout.vars[k].cols.map(|c| (k, c))).collect();
+        if !dot_vars.is_empty() {
+            // Each field is trimmed, which reads its bytes.
+            let all = Lengths::new(&records);
+            for &(k, _) in &dot_vars {
+                select_cost = select_cost.saturating_add(all.rows()).saturating_add(program.field_bytes(k, &all));
+            }
+            if select_cost > allowance {
+                return Err(too_much("selecting the records"));
+            }
+        }
+        let mut dots = vec![(0usize, 0usize); dot_vars.len()];
+        for r in &records {
+            for (d, &(_, cols)) in dots.iter_mut().zip(&dot_vars) {
+                if field(&data, r, cols) == b"." {
+                    if d.0 == 0 {
+                        d.1 = r.number;
+                    }
+                    d.0 += 1;
+                }
+            }
+        }
+        for (&(count, first), &(k, _)) in dots.iter().zip(&dot_vars) {
+            if count > 0 {
+                // First what to look for, as R shows 100 characters.
+                let message = format!(
+                    "{}: {count} fields are a lone `.`, kept here, blank in SAS, and an IF compares them \
+                     (the first in record {first} of the data file); SAS may keep other records or give other values",
+                    program.layout.vars[k].name
+                );
+                warn(&mut data_warnings, WarningKind::SkippedStatement, message);
+            }
+        }
         // The column a record must reach: for one kept, the last any
         // variable reads; for one dropped, the last read before the
         // DELETE that drops it. SAS's default FLOWOVER reads a short
@@ -771,6 +825,32 @@ impl Tok {
 
 /// `tok` as [`Tok::show`] shows it, a word in upper case if `upper`,
 /// pushed onto `out` once there is room for it.
+/// How many quoted names a file name written as a list holds, such as
+/// `("a.dat" 'b.dat')`, which SAS reads as those files: 0 unless the
+/// whole name, blanks trimmed, is in parentheses and holds only quoted
+/// names, so a path that merely starts with `(` is one file.
+fn quoted_list(s: &str) -> usize {
+    let Some(inner) = s.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return 0 };
+    let mut rest = inner.trim_start();
+    let mut n = 0;
+    while let Some(q) = rest.chars().next() {
+        if q != '"' && q != '\'' {
+            return 0;
+        }
+        let Some(end) = rest[1..].find(q) else { return 0 };
+        n += 1;
+        rest = rest[end + 2..].trim_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    n
+}
+
+/// Whether a file name holds `*` or `?`, which SAS matches against the
+/// files there, as a shell does. No Windows path can hold them.
+fn wildcard(s: &str) -> bool {
+    s.contains(['*', '?'])
+}
+
 fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
     let (quote, text) = match tok {
         Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
@@ -1196,7 +1276,7 @@ fn commented_format(body: &str) -> Result<bool> {
             let (mut any, mut bare) = (false, false);
             format_pairs(format, |_, f| match f {
                 Pair::Value(_) => any = true,
-                Pair::Other | Pair::Text => {}
+                Pair::Decimal(_) | Pair::Other | Pair::Text => {}
                 Pair::None => bare = true,
             })
             .is_ok()
@@ -1383,6 +1463,21 @@ enum Op {
     Ge,
 }
 
+impl Op {
+    /// Whether the comparison holds, given how its two sides order.
+    fn holds(self, ord: std::cmp::Ordering) -> bool {
+        use std::cmp::Ordering::*;
+        match self {
+            Op::Eq => ord == Equal,
+            Op::Ne => ord != Equal,
+            Op::Lt => ord == Less,
+            Op::Le => ord != Greater,
+            Op::Gt => ord == Greater,
+            Op::Ge => ord != Less,
+        }
+    }
+}
+
 /// A condition. `AND` and `OR` hold all their operands in one list, so
 /// that a long `OR` or `IN` list is not a deep tree: only parentheses
 /// nest, at most [`MAX_DEPTH`] deep.
@@ -1398,6 +1493,21 @@ impl Cond {
         match self {
             Cond::Cmp { var, .. } => out.push(*var),
             Cond::And(cs) | Cond::Or(cs) => cs.iter().for_each(|c| c.vars(out)),
+        }
+    }
+
+    /// The string variables a comparison of which holds for a field of
+    /// `.` and not for a blank one, or the other way: SAS's column input
+    /// reads a lone `.` as blank, and this reader keeps it.
+    fn dot_vars(&self, out: &mut Vec<usize>) {
+        match self {
+            Cond::Cmp { var, op, value: Const::Str(t) } => {
+                if op.holds(padded_cmp(b".", t)) != op.holds(padded_cmp(b"", t)) {
+                    out.push(*var);
+                }
+            }
+            Cond::Cmp { .. } => {}
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().for_each(|c| c.dot_vars(out)),
         }
     }
 
@@ -1538,8 +1648,14 @@ impl Layout {
                 continue;
             }
             // A UTF-8 character's later bytes are 0b10xxxxxx.
+            let cols = w;
             while utf8 && w > 0 && s[w] & 0xc0 == 0x80 {
                 w -= 1;
+            }
+            // SAS keeps the character's first bytes, which are not text.
+            if w < cols {
+                let message = format!("{}: IF assigns a text that the string's {cols} columns cut inside a character, which is dropped", a.loc);
+                warn(warnings, WarningKind::CutCharacter, message);
             }
             s.truncate(w);
             if a.comment.is_none() && s.iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ') {
@@ -1622,6 +1738,12 @@ fn parse_setup(
     // The names a string's LENGTH in the step gave, in lower case: a
     // FORMAT after it does not set their length.
     let mut text_lengths: HashSet<String> = HashSet::new();
+    // The names this DATA step's LENGTH gives a number's length before
+    // INPUT defines them, in lower case, and where: SAS makes each a
+    // number, and an INPUT reading it as a string is an error there.
+    let mut step_numbers: HashMap<String, Loc> = HashMap::new();
+    // The names this DATA step's INPUT read, in lower case.
+    let mut step_read: HashSet<String> = HashSet::new();
     // Whether such a LENGTH names a list such as `S1-S3`, whose names
     // are not all in `text_lengths`.
     let mut text_length_lists = false;
@@ -1720,7 +1842,15 @@ fn parse_setup(
                 if let (Some(Tok::Word(fileref)), false) = (st.toks.get(1), st.toks.get(2).is_some_and(|x| x.is_word("LIST"))) {
                     let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
                     let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
-                    if st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1 {
+                    // The list may also be one quoted string:
+                    // `FILENAME f '("a.dat" "b.dat")'`.
+                    // A wildcard, `FILENAME f 'dir/*.dat'` or `('dir/*.dat')`,
+                    // names every file that matches; not in a URL's `?`.
+                    let disk = open == 2 || st.toks[2].is_word("DISK");
+                    let names = if st.toks.get(open).is_some_and(|x| x.is_sym("(")) { &st.toks[open + 1..] } else { st.toks.get(open..open + 1).unwrap_or(&[]) };
+                    let wild = disk && names.iter().take_while(|x| !x.is_sym(")")).any(|x| matches!(x, Tok::Str(s) if wildcard(s)));
+                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1);
+                    if (st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1) || quoted || wild {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
                     } else {
                         layout.concatenated.remove(&fileref.to_ascii_uppercase());
@@ -1751,6 +1881,7 @@ fn parse_setup(
                 if in_data {
                     let from = lengths.len();
                     length_names(st, &layout, &mut lengths);
+                    number_lengths(st, &step_read, &mut step_numbers);
                     for n in &lengths[from..] {
                         let lower = n.1.to_ascii_lowercase();
                         label_only.remove(&lower);
@@ -1873,6 +2004,8 @@ fn parse_setup(
                 // every DATA statement after it.
                 text_lengths = HashSet::new();
                 text_length_lists = false;
+                step_numbers = HashMap::new();
+                step_read = HashSet::new();
                 step_input = false;
                 continue;
             }
@@ -1921,6 +2054,7 @@ fn parse_setup(
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
                 parse_input(st, &st.toks[1..], &mut layout, &mut duplicates, &mut seen)?;
+                number_as_text(&st.toks[1..], &layout, &step_numbers, &mut step_read)?;
                 saw_input = true;
                 step_input = true;
             }
@@ -1930,6 +2064,7 @@ fn parse_setup(
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
                 parse_input(st, &st.toks[2..], &mut layout, &mut duplicates, &mut seen)?;
+                number_as_text(&st.toks[2..], &layout, &step_numbers, &mut step_read)?;
                 step_input = true;
             }
             // Read once every INPUT is: telling a label with stray quotes
@@ -1960,6 +2095,7 @@ fn parse_setup(
             "LENGTH" => {
                 // The names it declares: not `LENGTH`, nor `DEFAULT=`.
                 text_length_lists |= st.toks.iter().any(|t| t.is_sym("-") || t.is_sym("--"));
+                number_lengths(st, &step_read, &mut step_numbers);
                 for (i, t) in st.toks.iter().enumerate().skip(1) {
                     if let Tok::Word(w) = t {
                         if !st.toks.get(i + 1).is_some_and(|x| x.is_sym("=")) {
@@ -1976,7 +2112,7 @@ fn parse_setup(
                 // In the step, FORMAT makes a column of a name not yet
                 // defined, as LENGTH does.
                 if in_data {
-                    for ((loc, name, _, _), &is_text) in formats[from..].iter().zip(&text) {
+                    for ((loc, name, ..), &is_text) in formats[from..].iter().zip(&text) {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
                         let lower = name.to_ascii_lowercase();
                         if list || layout.find(name).is_some() {
@@ -2081,16 +2217,21 @@ fn parse_setup(
     // Per variable a FORMAT named, the first such pair: that defines it
     // for the lists after it.
     let mut format_at: HashMap<usize, usize> = HashMap::new();
-    for (i, (_, name, _, _)) in formats.iter().enumerate() {
+    for (i, (_, name, ..)) in formats.iter().enumerate() {
         if let Some(k) = layout.find(name) {
             format_at.entry(k).or_insert(i);
         }
     }
-    for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
+    for (at, (loc, name, mut fmt, (defined, named), decimal)) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
             f.truncate(f.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+        }
+        // One with decimals that no VALUE defines is a SAS format, such as
+        // `COMMA8.2`, which gives no format.
+        if decimal && fmt.as_ref().is_some_and(|f| !layout.formats.contains_key(f.as_str())) {
+            fmt = None;
         }
         // SAS's lists of every variable, or every numeric or string one:
         // `FORMAT _ALL_;` takes every variable's labels away.
@@ -2399,6 +2540,7 @@ fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign
     };
     let var = &layout.vars[target];
     let value = match value {
+        Tok::Missing(_) if var.is_str => return Err(format!("it sets the string {} to a missing number", var.name)),
         Tok::Missing(c) => Const::Missing(*c),
         _ if var.is_str => Const::Str(Vec::new()),
         _ => return Err(format!("it sets the number {} to text", var.name)),
@@ -2756,6 +2898,22 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
+    // `INFILE ('a.dat' 'b.dat')`, or the list in one quoted string: SAS
+    // reads each file, one after the other.
+    let listed = match t.get(1) {
+        Some(x) if x.is_sym("(") => t[2..].iter().take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count(),
+        Some(Tok::Str(s)) => quoted_list(s),
+        _ => 0,
+    };
+    if listed > 1 {
+        return Err(st.error("INFILE names a list of files, which SAS reads one after another; one data file is read"));
+    }
+    // `INFILE 'dir/*.dat'`, or a member `INFILE d('*.dat')`: SAS reads
+    // every file that matches.
+    let end = if t.get(1).is_some_and(|x| x.is_sym("(")) || t.get(2).is_some_and(|x| x.is_sym("(")) { (2..t.len()).find(|&j| t[j].is_sym(")")).unwrap_or(t.len()) } else { 2.min(t.len()) };
+    if t[1..end].iter().any(|x| matches!(x, Tok::Str(s) if wildcard(s))) {
+        return Err(st.error("INFILE names files by a wildcard, which SAS reads one after another; one data file is read"));
+    }
     // Its memory is asked for first: a name may be megabytes long, and a
     // copy that did not fit aborted.
     let mut name = String::new();
@@ -2975,11 +3133,13 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
     let mut text = Vec::new();
     format_pairs(st, |n, f| {
         text.push(matches!(f, Pair::Text));
+        let decimal = matches!(f, Pair::Decimal(_));
         let f = match f {
-            Pair::Value(f) => Some(f.to_ascii_lowercase()),
+            // `yn8.2` is `yn`'s labels, as `yn8.` is.
+            Pair::Value(f) | Pair::Decimal(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::Text | Pair::None => None,
         };
-        out.push((st.loc, n.to_string(), f, defined))
+        out.push((st.loc, n.to_string(), f, defined, decimal))
     })?;
     Ok(text)
 }
@@ -2990,8 +3150,9 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
 type Named = (Loc, String, usize, &'static str);
 
 /// A `FORMAT` pair: where, the name, its format, and the variables
-/// defined before it (by INPUT, and by the `LENGTH` names before it).
-type FormatPair = (Loc, String, Option<String>, (usize, usize));
+/// defined before it (by INPUT, and by the `LENGTH` names before it), and
+/// whether the format has decimals.
+type FormatPair = (Loc, String, Option<String>, (usize, usize), bool);
 
 /// The names a numeric `LENGTH name ... n ...` gives that no variable has
 /// yet, each with the number of variables defined: SAS makes each a
@@ -3007,6 +3168,46 @@ fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<Named>) {
             out.push((st.loc, name.clone(), layout.vars.len(), "LENGTH"));
         }
     }
+}
+
+/// Add to `out` the names `LENGTH` gives a number's length, `S 8` in
+/// `LENGTH R $ 1 S 8`, that this step's INPUT has not read (`read`).
+fn number_lengths(st: &Statement, read: &HashSet<String>, out: &mut HashMap<String, Loc>) {
+    let t = &st.toks;
+    let (mut names, mut text) = (Vec::new(), false);
+    let mut i = 1;
+    while i < t.len() {
+        match &t[i] {
+            // `DEFAULT=n`.
+            Tok::Word(_) if t.get(i + 1).is_some_and(|x| x.is_sym("=")) => i += 2,
+            Tok::Word(w) => names.push(w),
+            Tok::Sym(x) if x == "$" => text = true,
+            Tok::Num(_) => {
+                for n in names.drain(..).map(|n| n.to_ascii_lowercase()).filter(|n| !text && !read.contains(n)) {
+                    out.entry(n).or_insert(st.loc);
+                }
+                text = false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Fails if the `INPUT` of `t` read as a string a name that this step's
+/// `LENGTH` gave a number's length; adds the names it read to `read`.
+fn number_as_text(t: &[Tok], layout: &Layout, numbers: &HashMap<String, Loc>, read: &mut HashSet<String>) -> Result<()> {
+    // Column input: every word is a name.
+    for name in t.iter().filter_map(|x| if let Tok::Word(w) = x { Some(w) } else { None }) {
+        let lower = name.to_ascii_lowercase();
+        if let (Some(loc), Some(k)) = (numbers.get(&lower), layout.find(name)) {
+            if layout.vars[k].is_str {
+                return Err(Error::invalid(format!("setup {loc}: LENGTH gives {name} the length of a number, and INPUT reads it as a string")));
+            }
+        }
+        read.insert(lower);
+    }
+    Ok(())
 }
 
 /// The bytes a numeric `LENGTH a b 4 c 3 DEFAULT=5` gives each name, in
@@ -3039,6 +3240,9 @@ fn length_bytes(st: &Statement, out: &mut Vec<(Option<String>, usize)>) {
 enum Pair<'t> {
     /// A format that may be the setup's own, by name: `f.`.
     Value(&'t str),
+    /// A format with decimals, such as `COMMA8.2` or `yn8.2`: the setup's
+    /// own if a `VALUE` defines it, by its name, a SAS format if not.
+    Decimal(&'t str),
     /// A SAS format, such as `8.2`, which carries no value labels here.
     Other,
     /// A character format, such as `$f.` or `$CHAR1.`, which carries no
@@ -3063,11 +3267,11 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
                 }
                 i += 2;
             }
-            // `COMMA8.2`: a SAS format with decimals, not a name `COMMA8`
-            // and a format `.2`.
-            (Tok::Word(_), Some(Tok::Num(d))) if d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start => {
+            // `COMMA8.2`: a format with decimals, not a name `COMMA8` and a
+            // format `.2`. It may be the setup's own: `yn8.2`.
+            (Tok::Word(f), Some(Tok::Num(d))) if d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start => {
                 for n in names.drain(..) {
-                    each(n, Pair::Other);
+                    each(n, Pair::Decimal(f));
                 }
                 i += 2;
             }
@@ -3153,6 +3357,8 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     match (&value, var.is_str) {
         (Const::Str(_), false) => return Err(st.error(&format!("IF assigns text to the number {}", var.name))),
         (Const::Num(_), true) => return Err(st.error(&format!("IF assigns a number to the string {}", var.name))),
+        // A missing value is a number too: SAS would turn `.A` into text.
+        (Const::Missing(_), true) => return Err(st.error(&format!("IF assigns a missing number to the string {}", var.name))),
         _ => {}
     }
     white_in_text(st, warnings);
@@ -3308,7 +3514,14 @@ fn parse_assign_input(st: &Statement, layout: &mut Layout, warnings: &mut Vec<Fi
         [Tok::Word(name), eq, f, open, Tok::Word(src), comma, Tok::Num(w), close]
             if eq.is_sym("=") && f.is_word("INPUT") && open.is_sym("(") && comma.is_sym(",") && close.is_sym(")") =>
         {
-            w.strip_suffix('.').and_then(|w| w.parse::<usize>().ok()).map(|width| (name, src, width))
+            // SAS's w. informat reads 1 to 32 characters.
+            match w.strip_suffix('.').filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())) {
+                Some(w) => match w.parse::<usize>() {
+                    Ok(width) if (1..=32).contains(&width) => Some((name, src, width)),
+                    _ => return Err(st.error(&format!("INPUT(): a width of {} is not 1 to 32, the widths SAS reads a number in", excerpt(w)))),
+                },
+                None => None,
+            }
         }
         _ => None,
     };
@@ -4006,15 +4219,7 @@ impl Program {
                     (Val::Num(x, c), Const::Missing(m)) => order((x, c), (0.0, *m)),
                     _ => return false,
                 };
-                use std::cmp::Ordering::*;
-                match op {
-                    Op::Eq => ord == Equal,
-                    Op::Ne => ord != Equal,
-                    Op::Lt => ord == Less,
-                    Op::Le => ord != Greater,
-                    Op::Gt => ord == Greater,
-                    Op::Ge => ord != Less,
-                }
+                op.holds(ord)
             }
         }
     }
