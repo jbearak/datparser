@@ -1,4 +1,6 @@
-# datparser (development version)
+# datparser 0.1.2
+
+Released 2026-12-11.
 
 ## Changes to what `read_fixed_width()` returns
 
