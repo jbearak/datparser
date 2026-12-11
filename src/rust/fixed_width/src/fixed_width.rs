@@ -1288,16 +1288,24 @@ fn commented_format(body: &str) -> Result<bool> {
             // Every name is given a format, and one a format of the
             // setup's: prose such as `FORMAT X f. is an example;` leaves
             // names without one.
-            let (mut any, mut bare) = (false, false);
-            format_pairs(format, |_, f| match f {
-                // `yn8.2` may be the setup's too: see [`decimal_comment`].
-                Pair::Value(_) | Pair::Decimal(_) => any = true,
-                Pair::Other(_) | Pair::Text => {}
-                Pair::None => bare = true,
+            // One with only formats with decimals is read only if it names
+            // what INPUT defines (see `parse_setup`): a name too long for
+            // SAS there is prose, not an error.
+            let (mut any, mut value, mut bare, mut long) = (false, false, false, false);
+            format_pairs(format, |n, f| {
+                long |= n.len() > MAX_NAME;
+                match f {
+                    Pair::Value(_) => (any, value) = (true, true),
+                    // `yn8.2` may be the setup's too: see [`decimal_comment`].
+                    Pair::Decimal(_) => any = true,
+                    Pair::Other(_) | Pair::Text => {}
+                    Pair::None => bare = true,
+                }
             })
             .is_ok()
                 && any
                 && !bare
+                && (value || !long)
         }
         _ => false,
     };
@@ -2056,8 +2064,9 @@ fn parse_setup(
             _ => {}
         }
         // A commented FORMAT read for its decimal formats stays a comment
-        // if it names none of the setup's, or names what no INPUT before
-        // it defines: prose such as `X yn8.2 was added in SAS 9.4`.
+        // if it names what no INPUT before it defines, prose such as
+        // `X yn8.2 was added in SAS 9.4`, or if it has only formats with
+        // decimals and none of them the setup's.
         if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
             let (mut any, mut unknown) = (false, false);
             format_pairs(st, |n, f| {
@@ -2065,7 +2074,7 @@ fn parse_setup(
                 let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| n.eq_ignore_ascii_case(l));
                 unknown |= !list && layout.find(n).is_none();
             })?;
-            if !any || unknown {
+            if (!any && decimal_comment(st)) || unknown {
                 continue;
             }
         }
