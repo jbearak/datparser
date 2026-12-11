@@ -2,6 +2,23 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A commented `PROC FORMAT` whose header holds anything but its
+  options, such as `/* PROC FORMAT is shown here for reference; VALUE
+  flag 1='Retired'; RUN; */`, stays a comment. Its `VALUE` replaced the
+  setup's live one. `LIBRARY=`, `CNTLOUT=`, `FMTLIB` and the other
+  options still read.
+* A commented `FORMAT` that gives a format with no name before it,
+  `/* FORMAT X flag8.2 retired.; */` or `/* FORMAT X flag. 8.; */`,
+  stays a comment. It gave `X` `flag`'s labels. Uncommented, the loose
+  format is ignored, as before.
+* A commented `FORMAT` that gives both `flag.` and a format with
+  decimals stays a comment if it names a variable not yet defined, as
+  one of decimal formats alone does: `INPUT X 1 @; /* FORMAT X flag8.2
+  Y flag.; */ INPUT Y 2;` labelled both.
+* `INFILE '("a.dat")'` names `a.dat`. After `INFILE 'a.dat'` it was an
+  error, as if it named another file.
+* `INFILE (f)` no longer warns that `f` is an option it does not read,
+  and `INFILE (obs)` no longer warns that `OBS` is ignored.
 * An `INFILE` that names a list of files, `INFILE ('a.dat' 'b.dat')`
   or `INFILE '("a.dat" "b.dat")'`, is an error, and so is one naming a
   fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. So is a
