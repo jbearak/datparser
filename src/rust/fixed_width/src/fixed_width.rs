@@ -256,12 +256,15 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
 /// for first, so that a field too large for it is an error: `from_utf8_lossy`
 /// aborts, taking R down.
 fn utf8_lossy(bytes: &[u8], record: usize) -> Result<(String, bool)> {
+    // Saturating: on a 32-bit system, a field of over 1.4 GB of bytes that
+    // are not UTF-8 needs more than `usize` counts, and no room for
+    // `usize::MAX` is ever found.
     let mut need = 0usize;
     let mut cut = false;
     for chunk in bytes.utf8_chunks() {
-        need += chunk.valid().len();
+        need = need.saturating_add(chunk.valid().len());
         if !chunk.invalid().is_empty() {
-            need += '\u{FFFD}'.len_utf8();
+            need = need.saturating_add('\u{FFFD}'.len_utf8());
             cut = true;
         }
     }
