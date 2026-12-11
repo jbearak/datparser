@@ -1492,6 +1492,10 @@ fn parse_setup(
                     // `WORK.FORMATS`, and `work.other` another catalog.
                     library = match at.map(|i| &st.toks[i + 2..]) {
                         Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase(),
+                        // `work.a` lexes as `work` and the missing value `.a`.
+                        Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != UNDERSCORE => {
+                            format!("{l}{}", Tok::Missing(*c).show()).to_ascii_uppercase()
+                        }
                         Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()),
                         Some([other, ..]) => other.show(),
                         _ => "WORK.FORMATS".into(),
@@ -1632,7 +1636,15 @@ fn parse_setup(
             length_at.entry(k).or_insert(i);
         }
     }
-    for (loc, name, mut fmt, (defined, named)) in formats.into_iter().rev() {
+    // Per variable a FORMAT named, the first such pair: that defines it
+    // for the lists after it.
+    let mut format_at: HashMap<usize, usize> = HashMap::new();
+    for (i, (_, name, _, _)) in formats.iter().enumerate() {
+        if let Some(k) = layout.find(name) {
+            format_at.entry(k).or_insert(i);
+        }
+    }
+    for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
@@ -1647,7 +1659,7 @@ fn parse_setup(
             }
             lists[which] = true;
             for (k, (v, d)) in layout.vars.iter_mut().zip(&mut decided).enumerate() {
-                let before = k < defined || length_at.get(&k).is_some_and(|&i| i < named);
+                let before = k < defined || length_at.get(&k).is_some_and(|&i| i < named) || format_at.get(&k).is_some_and(|&i| i < at);
                 if before && !*d && (which == 0 || v.is_str == (which == 2)) {
                     (v.format, *d) = (fmt.clone(), true);
                 }

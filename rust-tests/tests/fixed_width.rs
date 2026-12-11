@@ -2161,8 +2161,11 @@ fn format_lists_name_only_the_variables_defined_before() {
     assert_eq!(g.value_labels("A"), [("1".into(), "one".into())]);
     assert_eq!(g.set_of[g.k("B")], "");
     // A LENGTH before it defines a variable too.
-    let g = read("PROC FORMAT; VALUE f 1='one'; RUN; DATA; LENGTH A 8; FORMAT _NUMERIC_ f.; INPUT A 1;", "1\n", Recodes::Setup);
-    assert_eq!(g.value_labels("A"), [("1".into(), "one".into())]);
+    // So does a FORMAT, or a LENGTH, before it.
+    for setup in ["DATA; LENGTH A 8; FORMAT _NUMERIC_ f.; INPUT A 1;", "DATA; FORMAT A 8.; FORMAT _NUMERIC_ f.; INPUT A 1;"] {
+        let g = read(&format!("PROC FORMAT; VALUE f 1='one'; RUN; {setup}"), "1\n", Recodes::Setup);
+        assert_eq!(g.value_labels("A"), [("1".into(), "one".into())], "{setup}");
+    }
 }
 
 #[test]
@@ -2175,6 +2178,9 @@ fn a_format_defined_in_two_libraries_warns() {
     let setup = "PROC FORMAT LIB=work.first; VALUE f 1='a'; RUN; PROC FORMAT LIB=work.second; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;";
     let g = read(setup, "1\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("LIBRARY=WORK.SECOND after LIBRARY=WORK.FIRST")), "{:?}", g.warnings);
+    let setup = "PROC FORMAT LIB=work.a; VALUE f 1='a'; RUN; PROC FORMAT LIB=work.b; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;";
+    let g = read(setup, "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("LIBRARY=WORK.B after LIBRARY=WORK.A")), "{:?}", g.warnings);
     // One library, or a VALUE given again in it, says nothing.
     let g = read("PROC FORMAT; VALUE f 1='a'; RUN; PROC FORMAT LIB=work; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
