@@ -1699,11 +1699,18 @@ fn a_character_format_before_input_warns() {
     for format in ["$CHAR1.", "$1.", "$f."] {
         let g = read(&format!("DATA; FORMAT S {format}; INPUT S $ 1-2;"), "AB\n", Recodes::Setup);
         assert_eq!(g.strs("S"), ["AB"]);
-        assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT gives S a character format before INPUT defines it")), "{format}: {:?}", g.warnings);
+        assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT gives S a character format before INPUT or LENGTH defines it")), "{format}: {:?}", g.warnings);
     }
-    // After INPUT, or a numeric format, it sets no length.
-    for setup in ["DATA; INPUT S $ 1-2; FORMAT S $CHAR1.;", "DATA; FORMAT N 3.; INPUT N 1-2;"] {
-        assert!(read(setup, "12\n", Recodes::Setup).warnings.is_empty(), "{setup}");
+    // After INPUT or a string's LENGTH, or a numeric format, it sets no
+    // length; nor does a list of variables.
+    for setup in [
+        "DATA; INPUT S $ 1-2; FORMAT S $CHAR1.;",
+        "DATA; FORMAT N 3.; INPUT N 1-2;",
+        "DATA; LENGTH S $ 2; FORMAT S $CHAR1.; INPUT S $ 1-2;",
+        "DATA; FORMAT _CHARACTER_ $CHAR1.; INPUT S $ 1-2;",
+    ] {
+        let g = read(setup, "12\n", Recodes::Setup);
+        assert!(!g.warnings.iter().any(|w| w.1.contains("character format")), "{setup}: {:?}", g.warnings);
     }
 }
 

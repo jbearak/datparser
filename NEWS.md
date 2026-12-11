@@ -21,7 +21,7 @@
 * A double-quoted label, value label or compared text that holds
   `%name` or `&name` warns: SAS resolves the macro reference there.
 * A character format (`$CHAR1.`, `$1.`, `$f.`) that a `FORMAT` in the
-  DATA step gives a string before `INPUT` defines it warns: SAS takes
+  DATA step gives a string before `INPUT` or `LENGTH` defines it warns: SAS takes
   the string's length from the format, so `FORMAT S $CHAR1.;` before
   `INPUT S $ 1-2;` makes `S` one byte. `S` is still read from all its
   columns.

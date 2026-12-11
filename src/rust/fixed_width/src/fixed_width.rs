@@ -1441,6 +1441,9 @@ fn parse_setup(
     // The names in `lengths`, in lower case: searching `lengths` itself
     // for each FORMAT name took time quadratic in the setup's size.
     let mut length_seen: HashSet<String> = HashSet::new();
+    // The names a string's LENGTH in the step gave, in lower case: a
+    // FORMAT after it does not set their length.
+    let mut text_lengths: HashSet<String> = HashSet::new();
     // The bytes each numeric LENGTH gives, by lower-case name; `None`
     // for DEFAULT=.
     let mut sizes: Vec<(Option<String>, usize)> = Vec::new();
@@ -1613,7 +1616,11 @@ fn parse_setup(
                     let name = format!("{dollar}{}", name.to_ascii_lowercase());
                     if libraries.get(&name).is_some_and(|l| *l != library) {
                         // The libraries cut, as one may be megabytes long.
-                        let cut = |l: &str| if l.chars().count() > 40 { format!("{}...", l.chars().take(40).collect::<String>()) } else { l.to_string() };
+                        let cut = |l: &str| {
+                            let mut c = l.chars();
+                            let head: String = c.by_ref().take(40).collect();
+                            if c.next().is_some() { head + "..." } else { head }
+                        };
                         let message = format!(
                             "{}: VALUE {name} is defined in LIBRARY={} after LIBRARY={}; the last definition is used, whatever FMTSEARCH says",
                             st.loc,
@@ -1663,36 +1670,34 @@ fn parse_setup(
             // A string's LENGTH is skipped, but the bytes it gives
             // numbers count.
             "LENGTH" => {
+                text_lengths.extend(st.toks.iter().filter_map(|t| match t {
+                    Tok::Word(w) => Some(w.to_ascii_lowercase()),
+                    _ => None,
+                }));
                 length_bytes(st, &mut sizes);
                 warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
             }
             "FORMAT" => {
                 let from = formats.len();
-                parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?;
+                let text = parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?;
                 // In the step, FORMAT makes a column of a name not yet
                 // defined, as LENGTH does.
                 if in_data {
-                    // A character format given before INPUT sets the
-                    // string's length in SAS, as `LENGTH S $ 1` does: `$CHAR1.`
-                    // makes `S` one byte, though INPUT reads two columns.
-                    let mut early: Vec<&str> = Vec::new();
-                    format_pairs(st, |n, f| {
-                        if matches!(f, Pair::Text) && layout.find(n).is_none() {
-                            early.push(n);
-                        }
-                    })?;
-                    for name in early {
-                        let message = format!(
-                            "{}: FORMAT gives {name} a character format before INPUT defines it; SAS would take {name}'s length from the format, \
-                             which can cut its values, but here {name} is read from all its INPUT columns",
-                            st.loc
-                        );
-                        warn(warnings, WarningKind::SkippedStatement, message);
-                    }
                     for (loc, name, _, _) in &formats[from..] {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
-                        if !list && layout.find(name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
+                        let lower = name.to_ascii_lowercase();
+                        if !list && layout.find(name).is_none() && length_seen.insert(lower.clone()) {
                             lengths.push((*loc, name.clone(), layout.vars.len(), "FORMAT"));
+                            // A character format that first defines a
+                            // string sets its length in SAS: `$CHAR1.` makes
+                            // `S` one byte, though INPUT reads two columns.
+                            if text.contains(&lower) && !text_lengths.contains(&lower) {
+                                let message = format!(
+                                    "{loc}: FORMAT gives {name} a character format before INPUT or LENGTH defines it; SAS takes {name}'s length \
+                                     from the format, which can cut its values, but here {name} is read from all its INPUT columns"
+                                );
+                                warn(warnings, WarningKind::SkippedStatement, message);
+                            }
                         }
                     }
                 }
@@ -2533,14 +2538,20 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `FORMAT`'s pairs: each name with its format's name in lower case, or
 /// `None` when it is given a SAS format or none, which takes away the
 /// value labels an earlier `FORMAT` gave it.
-fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<()> {
+/// Returns the names given a character format, in lower case.
+fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<HashSet<String>> {
+    let mut text = HashSet::new();
     format_pairs(st, |n, f| {
+        if matches!(f, Pair::Text) {
+            text.insert(n.to_ascii_lowercase());
+        }
         let f = match f {
             Pair::Value(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::Text | Pair::None => None,
         };
         out.push((st.loc, n.to_string(), f, defined))
-    })
+    })?;
+    Ok(text)
 }
 
 /// A name a numeric `LENGTH` or a `FORMAT` gives before `INPUT` defines
