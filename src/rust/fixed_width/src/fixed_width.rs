@@ -2038,12 +2038,17 @@ fn parse_setup(
             }
             _ => {}
         }
-        // A commented FORMAT read for its decimal formats that names none
-        // of the setup's stays a comment, whatever else it holds.
+        // A commented FORMAT read for its decimal formats stays a comment
+        // if it names none of the setup's, or names what no INPUT before
+        // it defines: prose such as `X yn8.2 was added in SAS 9.4`.
         if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
-            let mut any = false;
-            format_pairs(st, |_, f| any |= user_decimal(&layout.formats, &f))?;
-            if !any {
+            let (mut any, mut unknown) = (false, false);
+            format_pairs(st, |n, f| {
+                any |= user_decimal(&layout.formats, &f);
+                let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| n.eq_ignore_ascii_case(l));
+                unknown |= !list && layout.find(n).is_none();
+            })?;
+            if !any || unknown {
                 continue;
             }
         }
@@ -3144,10 +3149,10 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// Whether a `FORMAT` read from a block comment gives only formats with
 /// decimals, `/* FORMAT X yn8.2 Y COMMA8.2 Z 8.2; */`. Only its pairs
 /// whose format a `VALUE` before it defines are read; the rest,
-/// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that also gives another
-/// format, `/* FORMAT X yn8.2 Y 8.; */`, is read whole, as
-/// `/* FORMAT X yn8. Y 8.; */` is: prose such as `X yn8.2 was added in
-/// 2020` then warns of the names it gives.
+/// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that
+/// also gives another format, `/* FORMAT X yn8.2 Y 8.; */`, is read
+/// whole, as `/* FORMAT X yn8. Y 8.; */` is. Either kind stays a
+/// comment if it names a variable no `INPUT` before it defines.
 fn decimal_comment(st: &Statement) -> bool {
     let mut other = false;
     st.comment.is_some() && format_pairs(st, |_, f| other |= !matches!(f, Pair::Decimal(_) | Pair::Other(true))).is_ok() && !other
