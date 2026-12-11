@@ -430,6 +430,46 @@ impl<'d> FixedWidth<'d> {
                 return Err(too_much("selecting the records"));
             }
         }
+        // String fields of a lone `.` that a condition compares as it
+        // would not compare a blank: SAS's column input reads them as
+        // blank, so its rows or values may differ.
+        let mut dot_vars = Vec::new();
+        let sets = program.steps.iter().flatten().filter_map(|s| match s {
+            Step::Set { cond, .. } => Some(cond),
+            Step::Recode(_) => None,
+        });
+        for c in program.layout.deletes.iter().chain(sets) {
+            c.dot_vars(&mut dot_vars);
+        }
+        dot_vars.sort_unstable();
+        dot_vars.dedup();
+        let dot_vars: Vec<(usize, (usize, usize))> = dot_vars.into_iter().filter_map(|k| program.layout.vars[k].cols.map(|c| (k, c))).collect();
+        select_cost = select_cost.saturating_add(records.len().saturating_mul(dot_vars.len()));
+        if select_cost > allowance {
+            return Err(too_much("selecting the records"));
+        }
+        let mut dots = vec![(0usize, 0usize); dot_vars.len()];
+        for r in &records {
+            for (d, &(_, cols)) in dots.iter_mut().zip(&dot_vars) {
+                if field(&data, r, cols) == b"." {
+                    if d.0 == 0 {
+                        d.1 = r.number;
+                    }
+                    d.0 += 1;
+                }
+            }
+        }
+        for (&(count, first), &(k, _)) in dots.iter().zip(&dot_vars) {
+            if count > 0 {
+                // First what to look for, as R shows 100 characters.
+                let message = format!(
+                    "{}: {count} fields are a lone `.`, kept here, blank in SAS, and an IF compares them \
+                     (the first in record {first} of the data file); SAS may keep other records or give other values",
+                    program.layout.vars[k].name
+                );
+                warn(&mut data_warnings, WarningKind::SkippedStatement, message);
+            }
+        }
         // The column a record must reach: for one kept, the last any
         // variable reads; for one dropped, the last read before the
         // DELETE that drops it. SAS's default FLOWOVER reads a short
@@ -771,6 +811,26 @@ impl Tok {
 
 /// `tok` as [`Tok::show`] shows it, a word in upper case if `upper`,
 /// pushed onto `out` once there is room for it.
+/// How many quoted names a file name written as a list holds, such as
+/// `("a.dat" 'b.dat')`, which SAS reads as those files: 0 unless the
+/// whole name, blanks trimmed, is in parentheses and holds only quoted
+/// names, so a path that merely starts with `(` is one file.
+fn quoted_list(s: &str) -> usize {
+    let Some(inner) = s.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return 0 };
+    let mut rest = inner.trim_start();
+    let mut n = 0;
+    while let Some(q) = rest.chars().next() {
+        if q != '"' && q != '\'' {
+            return 0;
+        }
+        let Some(end) = rest[1..].find(q) else { return 0 };
+        n += 1;
+        rest = rest[end + 2..].trim_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    n
+}
+
 fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
     let (quote, text) = match tok {
         Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
@@ -1196,7 +1256,7 @@ fn commented_format(body: &str) -> Result<bool> {
             let (mut any, mut bare) = (false, false);
             format_pairs(format, |_, f| match f {
                 Pair::Value(_) => any = true,
-                Pair::Other | Pair::Text => {}
+                Pair::Decimal(_) | Pair::Other | Pair::Text => {}
                 Pair::None => bare = true,
             })
             .is_ok()
@@ -1383,6 +1443,21 @@ enum Op {
     Ge,
 }
 
+impl Op {
+    /// Whether the comparison holds, given how its two sides order.
+    fn holds(self, ord: std::cmp::Ordering) -> bool {
+        use std::cmp::Ordering::*;
+        match self {
+            Op::Eq => ord == Equal,
+            Op::Ne => ord != Equal,
+            Op::Lt => ord == Less,
+            Op::Le => ord != Greater,
+            Op::Gt => ord == Greater,
+            Op::Ge => ord != Less,
+        }
+    }
+}
+
 /// A condition. `AND` and `OR` hold all their operands in one list, so
 /// that a long `OR` or `IN` list is not a deep tree: only parentheses
 /// nest, at most [`MAX_DEPTH`] deep.
@@ -1398,6 +1473,21 @@ impl Cond {
         match self {
             Cond::Cmp { var, .. } => out.push(*var),
             Cond::And(cs) | Cond::Or(cs) => cs.iter().for_each(|c| c.vars(out)),
+        }
+    }
+
+    /// The string variables a comparison of which holds for a field of
+    /// `.` and not for a blank one, or the other way: SAS's column input
+    /// reads a lone `.` as blank, and this reader keeps it.
+    fn dot_vars(&self, out: &mut Vec<usize>) {
+        match self {
+            Cond::Cmp { var, op, value: Const::Str(t) } => {
+                if op.holds(padded_cmp(b".", t)) != op.holds(padded_cmp(b"", t)) {
+                    out.push(*var);
+                }
+            }
+            Cond::Cmp { .. } => {}
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().for_each(|c| c.dot_vars(out)),
         }
     }
 
@@ -1720,7 +1810,10 @@ fn parse_setup(
                 if let (Some(Tok::Word(fileref)), false) = (st.toks.get(1), st.toks.get(2).is_some_and(|x| x.is_word("LIST"))) {
                     let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
                     let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
-                    if st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1 {
+                    // The list may also be one quoted string:
+                    // `FILENAME f '("a.dat" "b.dat")'`.
+                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1);
+                    if (st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1) || quoted {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
                     } else {
                         layout.concatenated.remove(&fileref.to_ascii_uppercase());
@@ -2035,6 +2128,11 @@ fn parse_setup(
     // Names INPUT never defines that a LENGTH, FORMAT or LABEL warned
     // about, in lower case: each is warned about once.
     let mut warned: HashSet<String> = HashSet::new();
+    // A numeric LENGTH before INPUT makes the name a number in SAS; an
+    // INPUT that then reads it as a string is an error there.
+    if let Some((loc, name, ..)) = lengths.iter().find(|n| n.3 == "LENGTH" && layout.find(&n.1).is_some_and(|k| layout.vars[k].is_str)) {
+        return Err(Error::invalid(format!("setup {loc}: LENGTH gives {name} the length of a number, and INPUT reads it as a string")));
+    }
     length_order(&layout, &lengths, &mut warned, warnings);
     // The last LENGTH to name a number decides; DEFAULT= gives the rest.
     let default = sizes.iter().rev().find(|s| s.0.is_none()).map(|s| s.1);
@@ -2399,6 +2497,7 @@ fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign
     };
     let var = &layout.vars[target];
     let value = match value {
+        Tok::Missing(_) if var.is_str => return Err(format!("it sets the string {} to a missing number", var.name)),
         Tok::Missing(c) => Const::Missing(*c),
         _ if var.is_str => Const::Str(Vec::new()),
         _ => return Err(format!("it sets the number {} to text", var.name)),
@@ -2756,6 +2855,16 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
+    // `INFILE ('a.dat' 'b.dat')`, or the list in one quoted string: SAS
+    // reads each file, one after the other.
+    let listed = match t.get(1) {
+        Some(x) if x.is_sym("(") => t[2..].iter().take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count(),
+        Some(Tok::Str(s)) => quoted_list(s),
+        _ => 0,
+    };
+    if listed > 1 {
+        return Err(st.error("INFILE names a list of files, which SAS reads one after another; one data file is read"));
+    }
     // Its memory is asked for first: a name may be megabytes long, and a
     // copy that did not fit aborted.
     let mut name = String::new();
@@ -2976,7 +3085,8 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
     format_pairs(st, |n, f| {
         text.push(matches!(f, Pair::Text));
         let f = match f {
-            Pair::Value(f) => Some(f.to_ascii_lowercase()),
+            // `yn8.2` is `yn`'s labels, as `yn8.` is.
+            Pair::Value(f) | Pair::Decimal(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::Text | Pair::None => None,
         };
         out.push((st.loc, n.to_string(), f, defined))
@@ -3039,6 +3149,9 @@ fn length_bytes(st: &Statement, out: &mut Vec<(Option<String>, usize)>) {
 enum Pair<'t> {
     /// A format that may be the setup's own, by name: `f.`.
     Value(&'t str),
+    /// A format with decimals, such as `COMMA8.2` or `yn8.2`: the setup's
+    /// own if a `VALUE` defines it, by its name, a SAS format if not.
+    Decimal(&'t str),
     /// A SAS format, such as `8.2`, which carries no value labels here.
     Other,
     /// A character format, such as `$f.` or `$CHAR1.`, which carries no
@@ -3063,11 +3176,11 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
                 }
                 i += 2;
             }
-            // `COMMA8.2`: a SAS format with decimals, not a name `COMMA8`
-            // and a format `.2`.
-            (Tok::Word(_), Some(Tok::Num(d))) if d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start => {
+            // `COMMA8.2`: a format with decimals, not a name `COMMA8` and a
+            // format `.2`. It may be the setup's own: `yn8.2`.
+            (Tok::Word(f), Some(Tok::Num(d))) if d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start => {
                 for n in names.drain(..) {
-                    each(n, Pair::Other);
+                    each(n, Pair::Decimal(f));
                 }
                 i += 2;
             }
@@ -3153,6 +3266,8 @@ fn parse_if(st: &Statement, layout: &mut Layout, warnings: &mut Vec<FixedWidthWa
     match (&value, var.is_str) {
         (Const::Str(_), false) => return Err(st.error(&format!("IF assigns text to the number {}", var.name))),
         (Const::Num(_), true) => return Err(st.error(&format!("IF assigns a number to the string {}", var.name))),
+        // A missing value is a number too: SAS would turn `.A` into text.
+        (Const::Missing(_), true) => return Err(st.error(&format!("IF assigns a missing number to the string {}", var.name))),
         _ => {}
     }
     white_in_text(st, warnings);
@@ -3312,6 +3427,10 @@ fn parse_assign_input(st: &Statement, layout: &mut Layout, warnings: &mut Vec<Fi
         }
         _ => None,
     };
+    // SAS's w. informat reads 1 to 32 characters.
+    if let Some((_, _, width)) = parsed.filter(|p| !(1..=32).contains(&p.2)) {
+        return Err(st.error(&format!("INPUT(): a width of {width} is not 1 to 32, the widths SAS reads a number in")));
+    }
     let Some((name, src, width)) = parsed else {
         warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
         return Ok(());
@@ -4006,15 +4125,7 @@ impl Program {
                     (Val::Num(x, c), Const::Missing(m)) => order((x, c), (0.0, *m)),
                     _ => return false,
                 };
-                use std::cmp::Ordering::*;
-                match op {
-                    Op::Eq => ord == Equal,
-                    Op::Ne => ord != Equal,
-                    Op::Lt => ord == Less,
-                    Op::Le => ord != Greater,
-                    Op::Gt => ord == Greater,
-                    Op::Ge => ord != Less,
-                }
+                op.holds(ord)
             }
         }
     }

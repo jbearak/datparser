@@ -397,3 +397,67 @@ test_that("an assigned text that the string's length cuts to end in a tab warns"
   f <- hostile_files(c("DATA; INPUT S $ 1-2 T $ 3;", "IF S='A\tB' THEN T='Z';"), "XXX")
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
 })
+
+test_that("a list of files written in INFILE or FILENAME's quoted name is refused", {
+  f <- hostile_files("DATA; INFILE '(\"w1.dat\" \"w2.dat\")'; INPUT X 1;", "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  f <- hostile_files("DATA; INFILE ('w1.dat' 'w2.dat'); INPUT X 1;", "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  f <- hostile_files(c("FILENAME w \"('w1.dat', 'w2.dat')\";", "DATA; INFILE w; INPUT X 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  # One name in the list, or a path that starts with `(`, is one file.
+  f <- hostile_files("DATA; INFILE '(\"w1.dat\")'; INPUT X 1;", "1")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+  f <- hostile_files("DATA; INFILE '(w1) w2.dat'; INPUT X 1;", "1")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+})
+
+test_that("a lone . in a string field that an IF compares warns, and is kept as asciiSetupReader keeps it", {
+  f <- hostile_files("DATA; INPUT S $ 1; IF S=' ' THEN DELETE;", c(".", "A"))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "lone `.`", class = "datparser_fixed_width_warning")
+  expect_identical(df$S, c(".", "A"))
+  f <- hostile_files("DATA; INPUT S $ 1-2 X 3; IF S IN ('.', 'A') THEN X=9;", c(" .1", "A 1"))
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "lone `.`", class = "datparser_fixed_width_warning")
+  # A comparison that a blank and `.` both fail, or a `.` no IF compares, is quiet.
+  f <- hostile_files("DATA; INPUT S $ 1; IF S='A' THEN DELETE;", c(".", "A"))
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  f <- hostile_files("DATA; INPUT S $ 1 T $ 2; IF T=' ' THEN DELETE;", c(".A", "AB"))
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+})
+
+test_that("a format with decimals keeps the setup's value labels", {
+  setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", "DATA; INPUT X 1; FORMAT X flag8.2;")
+  f <- hostile_files(setup, "1")
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
+  # A SAS format with decimals stays quiet, and takes earlier labels away.
+  setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", "DATA; INPUT X 1; FORMAT X flag.; FORMAT X COMMA8.2;")
+  f <- hostile_files(setup, "1")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_null(attr(df$X, "labels"))
+})
+
+test_that("a missing number assigned to a string is refused, and a commented one skipped", {
+  f <- hostile_files("DATA; INPUT S $ 1; IF S='X' THEN S=.A;", "X")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "missing number to the string S")
+  f <- hostile_files("DATA; INPUT S $ 1; IF S='X' THEN S=.;", "X")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "missing number to the string S")
+  f <- hostile_files("DATA; INPUT S $ 1; /* IF S='X' THEN S=.A; */", "X")
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]], include_commented_recodes = TRUE), "to a missing number",
+                 class = "datparser_fixed_width_warning")
+  expect_identical(df$S, "X")
+  f <- hostile_files("DATA; INPUT S $ 1; IF S='X' THEN S=' ';", "X")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$S, "")
+})
+
+test_that("a numeric LENGTH before a string INPUT, and INPUT() widths outside 1 to 32, are refused", {
+  f <- hostile_files("DATA; LENGTH S 8; INPUT S $ 1;", "A")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "LENGTH gives S the length of a number")
+  f <- hostile_files("DATA; INPUT S $ 1; LENGTH S 8;", "A")
+  expect_identical(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))$S, "A")
+  for (w in c(0, 33)) {
+    f <- hostile_files(sprintf("DATA; INPUT S $ 1; X=INPUT(S,%d.);", w), "7")
+    expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "not 1 to 32")
+  }
+  f <- hostile_files("DATA; INPUT S $ 1; X=INPUT(S,32.);", "7")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 7L)
+})

@@ -10,16 +10,16 @@
 #' \describe{
 #' \item{`DATA`}{Starts the data step. `INPUT`, `IF` and assignments count only inside one. The step lasts until the next `PROC` or `DATA`; `RUN` does not end it, and neither does a commented `PROC FORMAT` step read as code. Every DATA step is read into one data set: a `DATA` statement after an `INPUT` gets a warning, as SAS would make a second data set. Data set options, such as `DATA x(KEEP=A);`, are ignored with a warning.}
 #' \item{`INPUT name [$] start[-end] ...`}{Defines each variable and its columns, counted in bytes from 1. `$` makes a string. Columns may overlap: one variable's columns may lie inside another's, as a recode over its parts does, but two ranges that run into each other, such as 1-4 and 4-7, get a warning. A trailing `@` is allowed. Every `INPUT` reads the same record: one that follows an `INPUT` without a trailing `@`, where SAS would read the next record, gets a warning. A name read twice keeps its first position and the last columns given, with a warning.}
-#' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF, or CR in a file with no LF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD`, which would change the records or fields read, are ignored with a warning: every record is read, by column. So are `LINESIZE` (or `LS`), as every byte of a record is read, and `ENCODING`, as the data are read as described below. `MISSOVER`, `TRUNCOVER`, `PAD`, `END=` and other options that change nothing read are ignored without a warning; any other option, such as `STOPOVER`, is ignored with one, as is a `RECFM` other than `F`, `FB`, `V`, `VB` or `D`. `FILEVAR=` and `RECFM=N` are errors, as is an `INFILE` naming a fileref that `FILENAME` gives a list of files: one data file is read, by record.}
+#' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF, or CR in a file with no LF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD`, which would change the records or fields read, are ignored with a warning: every record is read, by column. So are `LINESIZE` (or `LS`), as every byte of a record is read, and `ENCODING`, as the data are read as described below. `MISSOVER`, `TRUNCOVER`, `PAD`, `END=` and other options that change nothing read are ignored without a warning; any other option, such as `STOPOVER`, is ignored with one, as is a `RECFM` other than `F`, `FB`, `V`, `VB` or `D`. `FILEVAR=` and `RECFM=N` are errors, as is an `INFILE` that names a list of files, `INFILE ('a.dat' 'b.dat')` or `INFILE '("a.dat" "b.dat")'`, or a fileref that `FILENAME` gives one: one data file is read, by record.}
 #' \item{`IF cond THEN DELETE;`}{Drops the records `cond` holds for, before `skip` and `n_max` count. May be followed by `ELSE INPUT ...;`, which defines more variables, as in `INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;`.}
-#' \item{`IF cond THEN X = value;`}{Sets `X` to a number, a quoted string, `.` or `.A` to `.Z` where `cond` holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which `recodes` controls ([datparser_missing]); every other one runs under every `recodes` mode, if the order rules below allow it.}
-#' \item{`X = INPUT(S, w.);`}{Makes a numeric variable `X` from the first `w` bytes of the string variable `S`.}
+#' \item{`IF cond THEN X = value;`}{Sets `X` to a number, a quoted string, `.` or `.A` to `.Z` where `cond` holds. A string may be set only to a quoted string. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which `recodes` controls ([datparser_missing]); every other one runs under every `recodes` mode, if the order rules below allow it.}
+#' \item{`X = INPUT(S, w.);`}{Makes a numeric variable `X` from the first `w` bytes of the string variable `S`. `w` is 1 to 32.}
 #' \item{`LABEL X = 'text' ...;`}{Sets variable labels. The `=` may be left out.}
 #' \item{`PROC FORMAT; VALUE name code = 'text' ...;`}{Defines value labels for whole numbers as written (`1.0` and `1e2` are; `0.99999999999999999`, though a double rounds it to 1, is not) from -2,147,483,647 to 2,147,483,620 and for `.A` to `.Z`. Options in parentheses after the name: with `MULTILABEL`, a value given two labels keeps the first, which SAS shows; without it, the last. `NOTSORTED`, `DEFAULT=`, `MIN=` and `MAX=` are ignored, and any other option, such as `FUZZ=`, is ignored with a warning, as only a value equal to a key gets its label. A list with no `)` before the first label is an error. `PROC FORMAT CNTLIN=` is ignored with a warning: the formats it would read from a data set add no labels.}
-#' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away. `_ALL_`, `_NUMERIC_` and `_CHARACTER_` stand for every variable, every numeric one and every string one, so `FORMAT _ALL_;` takes every variable's labels away.}
+#' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.` or `name8.2`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away. `_ALL_`, `_NUMERIC_` and `_CHARACTER_` stand for every variable, every numeric one and every string one, so `FORMAT _ALL_;` takes every variable's labels away.}
 #' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step. `RUN CANCEL;` is read as `RUN;`, with a warning: the step is still read.}
-#' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning; a `FILENAME` with `RECFM` or `LRECL` gets a warning, as records are read as `INFILE` gives them, and so does `OPTIONS LRECL=` when no `INFILE` gives `LRECL`. A `FILENAME` that gives a list of files, `FILENAME f ('a.dat' 'b.dat')`, is an error when an `INFILE` names it.}
-#' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A value that needs more bytes than it gives, which SAS would store less precisely, is warned about. A list such as `LENGTH X1-X3 3;` gives its length only to the names written, with a warning. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
+#' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning; a `FILENAME` with `RECFM` or `LRECL` gets a warning, as records are read as `INFILE` gives them, and so does `OPTIONS LRECL=` when no `INFILE` gives `LRECL`. A `FILENAME` that gives a list of files, `FILENAME f ('a.dat' 'b.dat')` or `FILENAME f '("a.dat" "b.dat")'`, is an error when an `INFILE` names it.}
+#' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A value that needs more bytes than it gives, which SAS would store less precisely, is warned about. A list such as `LENGTH X1-X3 3;` gives its length only to the names written, with a warning. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning. A numeric `LENGTH` naming a variable that a later `INPUT` reads as a string is an error.}
 #' }
 #'
 #' A condition compares an `INPUT` variable with a number, a quoted
@@ -98,7 +98,11 @@
 #'   not, when the data file is Windows-1252 (a commented recode with
 #'   such text is skipped with a warning);
 #' - has an `INPUT` column or an `LRECL` past 4,294,967,295;
-#' - sets a number to text, or a string to a number;
+#' - sets a number to text, or a string to a number or a missing value
+#'   (a commented recode that does is skipped with a warning);
+#' - gives a numeric `LENGTH` to a variable a later `INPUT` reads as a
+#'   string;
+#' - has an `INPUT(S, w.)` width outside 1 to 32;
 #' - uses `INPUT()` on a numeric variable, or to make a variable `INPUT`
 #'   already defines, or `INPUT` reads a variable that `INPUT()` made;
 #' - runs statements in an order whose result the reader cannot give.
@@ -139,7 +143,10 @@
 #' decimal point and an exponent; any other text is read as missing,
 #' with a warning that counts such fields. Columns past the end of a
 #' short record are blank; a field cut short by the record's end keeps
-#' the part that is there.
+#' the part that is there. A string field that is a lone `.` is kept as
+#' `.`, as asciiSetupReader keeps it, though SAS's column input reads it
+#' as blank; when an `IF` compares that variable with a text for which
+#' `.` and blank differ, such as `S = ' '`, a warning counts such fields.
 #'
 #' Columns and `INPUT()` widths count bytes, not characters. In a UTF-8
 #' file, a column boundary inside a multi-byte character gives a string
@@ -316,6 +323,10 @@ NULL
 #'   many and the first record;
 #' - string fields of a UTF-8 data file whose columns cut a character,
 #'   which shows as `U+FFFD`, with how many and the first record;
+#' - string fields that are a lone `.`, which SAS reads as blank and
+#'   the reader keeps, when an `IF` compares that variable with a text
+#'   for which the two differ, with how many and the first record (every
+#'   record is counted, kept or not);
 #' - an `INPUT` column past `LRECL`, which is always blank;
 #' - records shorter than the last column `INPUT` reads (or than
 #'   `LRECL`, if that is smaller), which often
