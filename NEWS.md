@@ -7,6 +7,15 @@
   fileref that `FILENAME f '("a.dat" "b.dat")'` gives a list. So is a
   wildcard in either, `INFILE 'dir/*.dat'`. SAS reads every file; only
   `file` was read.
+* A commented `FORMAT` with decimals, `/* FORMAT X flag8.2; */`, is
+  read as `/* FORMAT X flag8.; */` is: it stayed a comment, and `X` had
+  none of `flag`'s labels. In a comment whose formats all have
+  decimals, only those an earlier `VALUE` defines are read: a SAS
+  format there, such as `COMMA8.2` or `8.2`, takes no labels away.
+* A second `INFILE` naming a list of one other file,
+  `INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat');`, is an error, as
+  one naming the other file without the brackets was: every such list
+  was taken for the same file, and the next `INPUT` read `file`.
 * A text that `IF` assigns warns when the string's length cuts it inside
   a UTF-8 character, which is dropped: `S = 'é'` made a one-column `S`
   blank without a word.

@@ -410,6 +410,9 @@ test_that("a list of files written in INFILE or FILENAME's quoted name is refuse
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
   f <- hostile_files("DATA; INFILE '(w1) w2.dat'; INPUT X 1;", "1")
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
+  # Two lists of one file each name two files.
+  f <- hostile_files("DATA; INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat'); INPUT B 2;", "34")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "one data file is read")
   # A wildcard names every file that matches.
   f <- hostile_files("DATA; INFILE 'dir/*.dat'; INPUT X 1;", "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "wildcard")
@@ -460,6 +463,22 @@ test_that("a format with decimals keeps the setup's value labels", {
   f <- hostile_files(setup, "1")
   expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
   expect_null(attr(df$X, "labels"))
+  # A commented one is read as `flag8.` is: its labels were dropped.
+  setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", "DATA; INPUT X 1; /* FORMAT X flag8.2; */")
+  f <- hostile_files(setup, "1")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  expect_null(attr(read_fixed_width(f[["data"]], f[["setup"]], commented_formats = FALSE)$X, "labels"))
+  # A commented SAS format with decimals leaves the labels alone.
+  for (comment in c("/* FORMAT X COMMA8.2 Y COMMA8.2; */", "/* FORMAT Y COMMA8.2 X 8.2; */")) {
+    setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", paste("DATA; INPUT X 1; FORMAT X flag.;", comment))
+    f <- hostile_files(setup, "1")
+    expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  }
+  # Nor is one outside the DATA step skipped with a warning.
+  f <- hostile_files("PROC FORMAT; VALUE flag 1='Yes'; RUN; /* FORMAT X COMMA8.2; */ DATA; INPUT X 1;", "1")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
 })
 
 test_that("a missing number assigned to a string is refused, and a commented one skipped", {
