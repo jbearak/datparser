@@ -387,7 +387,9 @@ impl<'d> FixedWidth<'d> {
         // DELETE that drops it. SAS's default FLOWOVER reads a short
         // record's missing fields from the next line.
         let lrecl_cut = |c: usize| program.layout.lrecl.map_or(c, |l| c.min(l));
-        let mut short_dropped = 0usize;
+        // Dropped records short of what INPUT read, and the furthest
+        // column one of them was read to.
+        let (mut short_dropped, mut dropped_col) = (0usize, 0usize);
         let kept: Vec<Rec> = records
             .into_iter()
             .filter(|r| match program.dropped_by(&data, r) {
@@ -395,6 +397,7 @@ impl<'d> FixedWidth<'d> {
                 Some(i) => {
                     if r.end - r.start < lrecl_cut(program.layout.delete_reads[i]) {
                         short_dropped += 1;
+                        dropped_col = dropped_col.max(lrecl_cut(program.layout.delete_reads[i]));
                     }
                     false
                 }
@@ -411,12 +414,18 @@ impl<'d> FixedWidth<'d> {
         let layout = &program.layout;
         let last_col = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().unwrap_or(0);
         let last_col = lrecl_cut(last_col);
-        let short = kept.iter().filter(|r| r.end - r.start < last_col).count() + short_dropped;
+        let short_kept = kept.iter().filter(|r| r.end - r.start < last_col).count();
+        let short = short_kept + short_dropped;
+        // The furthest column a short record was read to.
+        let last_col = if short_kept > 0 { last_col.max(dropped_col) } else { dropped_col };
         if short > 0 {
             warn(
                 &mut data_warnings,
                 WarningKind::ShortRecords,
-                format!("{short} records are shorter than column {last_col}; is this the data file the setup describes?"),
+                format!(
+                    "{short} records are shorter than the columns INPUT reads from them, up to column {last_col}; \
+                     is this the data file the setup describes?"
+                ),
             );
         }
 

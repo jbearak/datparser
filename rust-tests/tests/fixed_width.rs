@@ -411,7 +411,7 @@ fn lines_and_lrecl() {
     assert_eq!(g.nums("A"), [Ok(1.0), Ok(3.0), Ok(5.0)]);
     assert_eq!(g.nums("B"), [Ok(2.0), Err(M), Ok(6.0)]);
     assert_eq!(g.kinds(), [WarningKind::ShortRecords]);
-    assert!(g.warnings[0].1.starts_with("1 records are shorter than column 4"));
+    assert!(g.warnings[0].1.starts_with("1 records are shorter than the columns INPUT reads from them, up to column 4;"));
     // An empty last line is not a record.
     assert_eq!(read(setup, "0102\n", Recodes::Setup).nums("A").len(), 1);
 }
@@ -2197,7 +2197,7 @@ fn a_short_record_deleted_after_its_fields_are_read_warns() {
     // and the second read as its own record, without a word.
     let g = read("DATA; INFILE f NOPAD FLOWOVER; INPUT ID 1 X 2; IF ID=1 THEN DELETE;", "1\n23\n45\n", Recodes::Setup);
     assert_eq!(g.kinds(), [WarningKind::ShortRecords]);
-    assert!(g.warnings[0].1.starts_with("1 records are shorter than column 2"), "{:?}", g.warnings);
+    assert!(g.warnings[0].1.starts_with("1 records are shorter than the columns INPUT reads from them, up to column 2;"), "{:?}", g.warnings);
     // A record deleted before INPUT reads past its end is not short:
     // type-1 records here hold only their type.
     let g = read("DATA; INPUT T 1 @; IF T=1 THEN DELETE; ELSE INPUT X 2-5;", "1\n21234\n", Recodes::Setup);
@@ -2208,7 +2208,8 @@ fn a_short_record_deleted_after_its_fields_are_read_warns() {
     let g = read("DATA; INPUT ID 1 X 2 @; IF ID=1 THEN DELETE; ELSE INPUT X 2-5;", "12\n21234\n", Recodes::Setup);
     assert!(!g.kinds().contains(&WarningKind::ShortRecords), "{:?}", g.warnings);
     let g = read("DATA; INPUT ID 1 X 2-5 @; IF ID=1 THEN DELETE; ELSE INPUT X 2;", "12\n22\n", Recodes::Setup);
-    assert!(g.kinds().contains(&WarningKind::ShortRecords), "{:?}", g.warnings);
+    let short: Vec<_> = g.warnings.iter().filter(|w| w.0 == WarningKind::ShortRecords).collect();
+    assert!(short.len() == 1 && short[0].1.starts_with("1 records are shorter than the columns INPUT reads from them, up to column 5;"), "{:?}", g.warnings);
 }
 
 #[test]
