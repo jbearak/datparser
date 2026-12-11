@@ -1370,16 +1370,17 @@ fn parse_setup(
     let mut held = false;
     let mut labels: Vec<(Loc, String, String)> = Vec::new();
     let mut label_statements: Vec<&Statement> = Vec::new();
-    // Each FORMAT pair, with the number of variables defined before it:
-    // `_NUMERIC_` and the like are those.
-    let mut formats: Vec<(Loc, String, Option<String>, usize)> = Vec::new();
+    // Each FORMAT pair, with the number of variables INPUT defined
+    // before it and of `lengths` before it: `_NUMERIC_` and the like are
+    // those variables.
+    let mut formats: Vec<FormatPair> = Vec::new();
     // Names a numeric LENGTH in the DATA step gave before INPUT defined
     // them, with the number of variables defined then: SAS makes them
     // columns, in that place.
     let mut lengths: Vec<(Loc, String, usize)> = Vec::new();
     // The library of this PROC FORMAT step (`LIBRARY=`), in upper case,
     // and that of each format defined.
-    let mut library = String::from("WORK");
+    let mut library = String::from("WORK.FORMATS");
     let mut libraries: HashMap<String, String> = HashMap::new();
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
@@ -1487,10 +1488,13 @@ fn parse_setup(
                 in_other_proc = !in_format;
                 if in_format {
                     let at = st.toks.windows(3).position(|w| (w[0].is_word("LIBRARY") || w[0].is_word("LIB")) && w[1].is_sym("="));
-                    library = match at.map(|i| &st.toks[i + 2]) {
-                        Some(Tok::Word(w)) => w.to_ascii_uppercase(),
-                        Some(other) => other.show(),
-                        None => "WORK".into(),
+                    // A libref alone is its catalog FORMATS: `work` is
+                    // `WORK.FORMATS`, and `work.other` another catalog.
+                    library = match at.map(|i| &st.toks[i + 2..]) {
+                        Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase(),
+                        Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()),
+                        Some([other, ..]) => other.show(),
+                        _ => "WORK.FORMATS".into(),
                     };
                 }
                 in_data = false;
@@ -1526,7 +1530,8 @@ fn parse_setup(
                 // SAS keeps each library's format and FMTSEARCH chooses;
                 // here the last VALUE of a name replaces the others.
                 if let Some(Tok::Word(name)) = st.toks.iter().skip(1).find(|t| !t.is_sym("$")) {
-                    let name = name.to_ascii_lowercase();
+                    let dollar = if st.toks.get(1).is_some_and(|t| t.is_sym("$")) { "$" } else { "" };
+                    let name = format!("{dollar}{}", name.to_ascii_lowercase());
                     if libraries.get(&name).is_some_and(|l| *l != library) {
                         let message = format!(
                             "{}: VALUE {name} is defined in LIBRARY={} after LIBRARY={}; the last definition is used, whatever FMTSEARCH says",
@@ -1572,7 +1577,7 @@ fn parse_setup(
             // Read once every INPUT is: telling a label with stray quotes
             // from labels without `=` takes the variables' names.
             "LABEL" => label_statements.push(st),
-            "FORMAT" => parse_format(st, layout.vars.len(), &mut formats)?,
+            "FORMAT" => parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?,
             "IF" if saw_input => match parse_if(st, &mut layout, warnings)? {
                 IfKind::Delete => after_delete = true,
                 IfKind::Assign | IfKind::Skipped => {}
@@ -1619,7 +1624,15 @@ fn parse_setup(
     // Whether `_ALL_`, `_NUMERIC_` and `_CHARACTER_` were met.
     let mut lists = [false; 3];
     let mut unknown = Vec::new();
-    for (loc, name, mut fmt, defined) in formats.into_iter().rev() {
+    // Per variable a LENGTH named before INPUT defined it, the first such
+    // place in `lengths`.
+    let mut length_at: HashMap<usize, usize> = HashMap::new();
+    for (i, (_, name, _)) in lengths.iter().enumerate() {
+        if let Some(k) = layout.find(name) {
+            length_at.entry(k).or_insert(i);
+        }
+    }
+    for (loc, name, mut fmt, (defined, named)) in formats.into_iter().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
@@ -1633,8 +1646,9 @@ fn parse_setup(
                 continue;
             }
             lists[which] = true;
-            for (v, d) in layout.vars.iter_mut().zip(&mut decided).take(defined) {
-                if !*d && (which == 0 || v.is_str == (which == 2)) {
+            for (k, (v, d)) in layout.vars.iter_mut().zip(&mut decided).enumerate() {
+                let before = k < defined || length_at.get(&k).is_some_and(|&i| i < named);
+                if before && !*d && (which == 0 || v.is_str == (which == 2)) {
                     (v.format, *d) = (fmt.clone(), true);
                 }
             }
@@ -2142,11 +2156,20 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
-    let name = match t.get(1) {
+    let mut name = match t.get(1) {
         Some(Tok::Word(w)) => w.to_ascii_uppercase(),
         Some(other) => other.show(),
         None => String::new(),
     };
+    // A member of a fileref's directory: `INFILE src('one.dat')`.
+    if t.get(2).is_some_and(|x| x.is_sym("(")) {
+        for x in t[2..].iter() {
+            name.push_str(&x.show());
+            if x.is_sym(")") {
+                break;
+            }
+        }
+    }
     // One data file is read, with one record layout: a second INFILE
     // without the first's options kept them, and read other records.
     if layout.infile {
@@ -2339,7 +2362,7 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `FORMAT`'s pairs: each name with its format's name in lower case, or
 /// `None` when it is given a SAS format or none, which takes away the
 /// value labels an earlier `FORMAT` gave it.
-fn parse_format(st: &Statement, defined: usize, out: &mut Vec<(Loc, String, Option<String>, usize)>) -> Result<()> {
+fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<()> {
     format_pairs(st, |n, f| {
         let f = match f {
             Pair::Value(f) => Some(f.to_ascii_lowercase()),
@@ -2348,6 +2371,10 @@ fn parse_format(st: &Statement, defined: usize, out: &mut Vec<(Loc, String, Opti
         out.push((st.loc, n.to_string(), f, defined))
     })
 }
+
+/// A `FORMAT` pair: where, the name, its format, and the variables
+/// defined before it (by INPUT, and by the `LENGTH` names before it).
+type FormatPair = (Loc, String, Option<String>, (usize, usize));
 
 /// The names a numeric `LENGTH name ... n ...` gives that no variable has
 /// yet, each with the number of variables defined: SAS makes each a
