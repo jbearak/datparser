@@ -1343,6 +1343,10 @@ fn format_options(t: &[Tok]) -> bool {
             return false;
         }
         i += 1;
+        // A number is the whole value.
+        if number {
+            continue;
+        }
         // `lib.cat` lexes as `lib`, `.` and `cat`; `lib.a` as `lib` and `.a`.
         match (t.get(i), t.get(i + 1)) {
             (Some(Tok::Missing(SYSTEM)), Some(Tok::Word(_))) => i += 2,
