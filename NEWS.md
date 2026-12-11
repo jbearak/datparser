@@ -189,8 +189,26 @@
 * `INPUT` reading a variable that `INPUT()` made is now an error, as
   the other order was; the variable kept the `INPUT()` value though the
   warning said it read the last columns.
+* A record that `IF ... THEN DELETE` drops because a field that is not
+  a number read as `.` warns. With `IF X = . THEN DELETE`, a record
+  whose `X` was `?` was dropped without a word.
+* A `PROC FORMAT LIBRARY=` in a block comment no longer sets the
+  library of the live `PROC FORMAT` step it interrupts, which could hide
+  the warning for a format defined in two libraries.
 
 ## Bug fixes
+
+* A setup can no longer take R down when memory runs short: a long
+  quoted text, a setup that is not UTF-8, or one whose lines end in CR
+  alone is an error if its copy does not fit; an error message shows
+  the start of a long text rather than copying all of it; and the
+  message passed to R is no longer copied again.
+* Variables that each drop one long value label with a recode list of
+  their own copied that label once each, beyond the allowance for
+  labels: 2,000 variables and a 4 MiB label copied 8 GB.
+* On 32-bit systems, the work and label allowances, and the memory a
+  long string field asks for, no longer wrap around for files of more
+  than about 128 MiB.
 
 * Each `DATA` statement after a string `LENGTH` of many names took time
   in proportion to those names: an 11 MB setup took 8.2 s, now 0.3 s.

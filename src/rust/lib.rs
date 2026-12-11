@@ -63,37 +63,58 @@ unsafe fn c_str(p: *const c_char) -> String {
 /// and paragraph separators, tag characters), written as `\u{..}`.
 fn plain(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
+    plain_pieces(msg, |piece| {
+        out.push_str(piece);
+        true
+    });
+    out
+}
+
+/// Each character of [`plain`]'s result, or its `\u{..}`, passed to `f`
+/// in order until `f` returns false. Nothing is allocated.
+fn plain_pieces(msg: &str, mut f: impl FnMut(&str) -> bool) {
+    use std::io::Write;
     for c in msg.chars() {
-        if c.is_control()
-            || matches!(
-                c,
-                '\u{ad}'
-                    | '\u{34f}'
-                    | '\u{61c}'
-                    | '\u{115f}'
-                    | '\u{1160}'
-                    | '\u{17b4}'
-                    | '\u{17b5}'
-                    | '\u{180b}'..='\u{180f}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}'
-                    | '\u{3164}'
-                    | '\u{fe00}'..='\u{fe0f}'
-                    | '\u{feff}'
-                    | '\u{ffa0}'
-                    | '\u{fff0}'..='\u{fffb}'
-                    | '\u{1bca0}'..='\u{1bca3}'
-                    | '\u{1d173}'..='\u{1d17a}'
-                    | '\u{e0000}'..='\u{e0fff}'
-            )
-        {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.push(c);
+        let mut buf = [0u8; 16];
+        if is_hidden(c) {
+            let mut w = &mut buf[..];
+            // `\u{10ffff}` is 10 bytes.
+            let _ = write!(w, "\\u{{{:x}}}", c as u32);
+            let n = 16 - w.len();
+            if !f(std::str::from_utf8(&buf[..n]).unwrap_or("")) {
+                return;
+            }
+        } else if !f(c.encode_utf8(&mut buf)) {
+            return;
         }
     }
-    out
+}
+
+/// Whether [`plain`] writes `c` as `\u{..}`.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
 }
 
 /// Copy `msg` into the C buffer `err` of `len` bytes, NUL-terminated, cut
@@ -102,14 +123,20 @@ unsafe fn set_err(err: *mut c_char, len: usize, msg: &str) {
     if err.is_null() || len == 0 {
         return;
     }
-    let msg = plain(msg);
-    let bytes = msg.as_bytes();
-    let mut n = bytes.len().min(len - 1);
-    while !msg.is_char_boundary(n) {
-        n -= 1;
-    }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
-    *err.add(n) = 0;
+    // Written straight into `err`: a copy of a long message, made after
+    // `catch_unwind` returned, aborted when it did not fit in memory.
+    let out = std::slice::from_raw_parts_mut(err as *mut u8, len);
+    let mut n = 0;
+    plain_pieces(msg, |piece| {
+        let end = n + piece.len();
+        if end > len - 1 {
+            return false;
+        }
+        out[n..end].copy_from_slice(piece.as_bytes());
+        n = end;
+        true
+    });
+    out[n] = 0;
 }
 
 /// Run `f`, turning an error or a panic into 1 and a message in `err`.
@@ -527,4 +554,27 @@ pub unsafe extern "C" fn datparser_value_label(
     let l = &labels_of(&*t, k)[i];
     *code = r_double(l.value, l.missing);
     text_out(&l.text, ptr, len);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err_of(len: usize, msg: &str) -> Vec<u8> {
+        let mut buf = vec![0xffu8; len];
+        unsafe { set_err(buf.as_mut_ptr() as *mut c_char, len, msg) };
+        let end = buf.iter().position(|&b| b == 0).expect("NUL-terminated");
+        buf.truncate(end);
+        buf
+    }
+
+    #[test]
+    fn set_err_writes_plain_text_cut_at_a_character() {
+        assert_eq!(err_of(64, "a\x1b]0;b\u{202e}c"), b"a\\u{1b}]0;b\\u{202e}c");
+        // Cut before a character, or a `\u{..}`, that does not fit whole.
+        assert_eq!(err_of(3, "aé"), b"a");
+        assert_eq!(err_of(6, "ab\x1b"), b"ab");
+        assert_eq!(err_of(1, "abc"), b"");
+        assert_eq!(plain("x\ty\u{200b}"), "x\\u{9}y\\u{200b}");
+    }
 }

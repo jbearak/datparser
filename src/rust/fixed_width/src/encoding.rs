@@ -23,13 +23,16 @@ pub(crate) fn utf8_in_other_bytes(bytes: &[u8]) -> Option<usize> {
 }
 
 /// `bytes` decoded as Windows-1252.
+#[cfg(test)]
 pub(crate) fn windows_1252(bytes: &[u8]) -> String {
     let mut s = String::new();
     push_windows_1252(bytes, &mut s);
     s
 }
 
-/// The bytes of `bytes` decoded as Windows-1252, in UTF-8.
+/// The bytes of `bytes` decoded as Windows-1252, in UTF-8; `usize::MAX`
+/// if more, as on a 32-bit system they can be, so that asking for that
+/// much memory fails.
 pub(crate) fn windows_1252_len(bytes: &[u8]) -> usize {
     bytes
         .iter()
@@ -38,7 +41,7 @@ pub(crate) fn windows_1252_len(bytes: &[u8]) -> usize {
             0x80..=0x9f => WINDOWS_1252[(b - 0x80) as usize].len_utf8(),
             _ => 2,
         })
-        .sum()
+        .fold(0usize, usize::saturating_add)
 }
 
 /// `bytes` decoded as Windows-1252, pushed onto `s`.

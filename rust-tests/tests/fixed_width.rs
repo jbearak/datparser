@@ -427,6 +427,19 @@ fn fields_that_are_not_numbers() {
     // Record numbers are the data file's, also when records are dropped.
     let g = read("DATA; INPUT T 1 @; IF T = 1 THEN DELETE; ELSE INPUT A 2;", "1x\n2y\n", Recodes::Setup);
     assert!(g.warnings[0].1.contains("record 2 of the data file"), "{:?}", g.warnings);
+    // A record deleted because a field that is not a number read as `.`
+    // warns: its value is not in any column to warn about.
+    let g = read("DATA; INPUT X 1; IF X = . THEN DELETE;", "?\n1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    assert_eq!(g.kinds(), [WarningKind::NotANumber], "{:?}", g.warnings);
+    assert!(g.warnings[0].1.contains("1 records were deleted") && g.warnings[0].1.contains("record 1 of"), "{:?}", g.warnings);
+    // Only the statement that deleted the record counts: here it read Y.
+    let g = read("DATA; INPUT X 1 Y 2; IF X = 1 THEN DELETE; IF Y = 1 THEN DELETE;", "?1\n22\n", Recodes::Setup);
+    assert_eq!(g.nums("Y"), [Ok(2.0)]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    // A `.` in the data is a number's missing value, not a bad field.
+    let g = read("DATA; INPUT X 1; IF X = . THEN DELETE;", ".\n1\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
 }
 
 #[test]
@@ -2190,6 +2203,10 @@ fn a_second_infile_naming_another_file_is_an_error() {
     assert!(e.contains("one data file is read"), "{e}");
     let g = read("DATA; INFILE src; INPUT A 1 @; INFILE SRC; INPUT B 2;", "34\n", Recodes::Setup);
     assert_eq!(g.nums("B"), [Ok(4.0)]);
+    // Long names are cut in the message, not copied whole.
+    let (a, b) = ("a".repeat(100_000), "b".repeat(100_000));
+    let e = err(&format!("DATA; INFILE '{a}'; INPUT A 1 @; INFILE '{b}'; INPUT B 1;"), "3\n");
+    assert!(e.contains("one data file is read") && e.contains("aaa...") && e.contains("bbb...") && e.len() < 400, "{}", &e[..e.len().min(400)]);
 }
 
 #[test]
@@ -2244,6 +2261,11 @@ fn a_format_defined_in_two_libraries_warns() {
     let setup = "PROC FORMAT LIB=work._; VALUE f 1='a'; RUN; PROC FORMAT LIB=work; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;";
     let g = read(setup, "1\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("LIBRARY=WORK.FORMATS after LIBRARY=WORK._")), "{:?}", g.warnings);
+    // A commented PROC FORMAT's library is not the live step's.
+    let setup = "PROC FORMAT LIB=first; VALUE f 1='a'; RUN; PROC FORMAT; /* PROC FORMAT LIB=first; VALUE g 1='x'; RUN; */ \
+                 VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;";
+    let g = read(setup, "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("LIBRARY=WORK.FORMATS after LIBRARY=FIRST")), "{:?}", g.warnings);
     // One library, or a VALUE given again in it, says nothing.
     let g = read("PROC FORMAT; VALUE f 1='a'; RUN; PROC FORMAT LIB=work; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);

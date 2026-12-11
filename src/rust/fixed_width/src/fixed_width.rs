@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::encoding::{push_windows_1252, to_windows_1252, utf8_in_other_bytes, windows_1252, windows_1252_len};
+use crate::encoding::{push_windows_1252, to_windows_1252, utf8_in_other_bytes, windows_1252_len};
 use crate::error::{Error, Result};
 use crate::missing::{self, NOT_MISSING, SYSTEM, UNDERSCORE};
 use crate::types::StorageType;
@@ -126,8 +126,10 @@ const SCAN_PARALLEL: usize = 1 << 20;
 /// of string variables over the same long columns, would take gigabytes
 /// or minutes: every variable has a value in every record, blank past
 /// the record's end.
+/// Below `usize::MAX`, so a cost that saturated is over it: on a 32-bit
+/// system 32 times a data file of 128 MiB is already `usize::MAX`.
 fn work_allowance(bytes: usize) -> usize {
-    (1usize << 28).max(bytes.saturating_mul(32))
+    (1usize << 28).max(bytes.saturating_mul(32)).min(usize::MAX - 1)
 }
 
 /// The most value-label bytes, as [`label_cost`] counts them, that the
@@ -137,7 +139,7 @@ fn work_allowance(bytes: usize) -> usize {
 /// applied by `FORMAT` to thousands of variables would make a setup of a
 /// few hundred kilobytes take gigabytes.
 fn label_allowance(bytes: usize) -> usize {
-    (64usize << 20).max(bytes.saturating_mul(4))
+    (64usize << 20).max(bytes.saturating_mul(4)).min(usize::MAX - 1)
 }
 
 /// What a set of value labels costs to hand to R, per column that uses
@@ -254,12 +256,15 @@ fn scan_columns(program: &Program, data: &[u8], kept: &[Rec], utf8: bool, cols: 
 /// for first, so that a field too large for it is an error: `from_utf8_lossy`
 /// aborts, taking R down.
 fn utf8_lossy(bytes: &[u8], record: usize) -> Result<(String, bool)> {
+    // Saturating: on a 32-bit system, a field of over 1.4 GB of bytes that
+    // are not UTF-8 needs more than `usize` counts, and no room for
+    // `usize::MAX` is ever found.
     let mut need = 0usize;
     let mut cut = false;
     for chunk in bytes.utf8_chunks() {
-        need += chunk.valid().len();
+        need = need.saturating_add(chunk.valid().len());
         if !chunk.invalid().is_empty() {
-            need += '\u{FFFD}'.len_utf8();
+            need = need.saturating_add('\u{FFFD}'.len_utf8());
             cut = true;
         }
     }
@@ -340,7 +345,7 @@ impl FixedWidthSetup {
                 warn(&mut warnings, WarningKind::NotAllUtf8, message);
             }
         }
-        let texts: Vec<Cow<str>> = setups.iter().map(|s| lines_by_cr(text(s))).collect();
+        let texts: Vec<Cow<str>> = setups.iter().map(|s| text(s).and_then(lines_by_cr)).collect::<Result<_>>()?;
         let layout = parse_setup(&texts, commented_formats, commented_recodes, &mut warnings)?;
         let bytes = setups.iter().map(|s| s.len()).sum();
         Ok(FixedWidthSetup { layout, warnings, bytes })
@@ -430,11 +435,20 @@ impl<'d> FixedWidth<'d> {
         // Dropped records short of what INPUT read, and the furthest
         // column one of them was read to.
         let (mut short_dropped, mut dropped_col) = (0usize, 0usize);
+        // Dropped records whose selection read a field that is not a
+        // number, as `.`, and the first.
+        let (mut bad_dropped, mut first_bad) = (0usize, 0usize);
         let kept: Vec<Rec> = records
             .into_iter()
             .filter(|r| match program.dropped_by(&data, r) {
-                None => true,
-                Some(i) => {
+                (None, _) => true,
+                (Some(i), bad) => {
+                    if bad {
+                        if bad_dropped == 0 {
+                            first_bad = r.number;
+                        }
+                        bad_dropped += 1;
+                    }
                     if r.end - r.start < lrecl_cut(program.layout.delete_reads[i]) {
                         short_dropped += 1;
                         dropped_col = dropped_col.max(lrecl_cut(program.layout.delete_reads[i]));
@@ -450,6 +464,16 @@ impl<'d> FixedWidth<'d> {
         }
         if kept.is_empty() {
             warn(&mut data_warnings, WarningKind::NoRecords, "no record of the data file was kept".into());
+        }
+        if bad_dropped > 0 {
+            warn(
+                &mut data_warnings,
+                WarningKind::NotANumber,
+                format!(
+                    "{bad_dropped} records were deleted by `IF ... THEN DELETE` on a value that is not a number, read as `.` \
+                     (the first is record {first_bad} of the data file)"
+                ),
+            );
         }
         let layout = &program.layout;
         let last_col = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().unwrap_or(0);
@@ -655,24 +679,45 @@ fn data_first(data: Vec<FixedWidthWarning>, setup: Vec<FixedWidthWarning>) -> Ve
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// A file's text: UTF-8 when it all is, windows-1252 otherwise. A UTF-8
-/// byte order mark at the start is not part of it.
-fn text(bytes: &[u8]) -> Cow<'_, str> {
+/// byte order mark at the start is not part of it. Its memory is asked
+/// for first: a copy that did not fit aborted, taking R down.
+fn text(bytes: &[u8]) -> Result<Cow<'_, str>> {
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
-        Ok(s) => Cow::Borrowed(s),
-        Err(_) => Cow::Owned(windows_1252(bytes)),
+        Ok(s) => Ok(Cow::Borrowed(s)),
+        Err(_) => {
+            let mut s = String::new();
+            s.try_reserve_exact(windows_1252_len(bytes)).map_err(|_| Error::invalid(NO_ROOM))?;
+            push_windows_1252(bytes, &mut s);
+            Ok(Cow::Owned(s))
+        }
     }
 }
 
 /// A text whose lines end in CR alone, as old Mac files' do, with each
 /// CR made LF, so that its lines are counted and a label's stray quotes
 /// stop at its line's end; any other text as it is. The length is kept.
-fn lines_by_cr(s: Cow<'_, str>) -> Cow<'_, str> {
-    if s.contains('\r') && !s.contains('\n') {
-        Cow::Owned(s.replace('\r', "\n"))
-    } else {
-        s
+fn lines_by_cr(s: Cow<'_, str>) -> Result<Cow<'_, str>> {
+    if !s.contains('\r') || s.contains('\n') {
+        return Ok(s);
     }
+    let mut owned = match s {
+        Cow::Owned(o) => o,
+        Cow::Borrowed(b) => {
+            let mut o = String::new();
+            o.try_reserve_exact(b.len()).map_err(|_| Error::invalid(NO_ROOM))?;
+            o.push_str(b);
+            o
+        }
+    };
+    // CR and LF are ASCII, so the text stays UTF-8.
+    let mut bytes = std::mem::take(&mut owned).into_bytes();
+    for b in &mut bytes {
+        if *b == b'\r' {
+            *b = b'\n';
+        }
+    }
+    Ok(Cow::Owned(String::from_utf8(bytes).expect("CR made LF is still UTF-8")))
 }
 
 // ---------------------------------------------------------------------
@@ -708,6 +753,51 @@ impl Tok {
             Tok::Missing(UNDERSCORE) => "._".into(),
             Tok::Missing(c) => missing::name(*c).unwrap_or_default(),
         }
+    }
+
+    /// [`Tok::show`] cut to 80 characters, for a message: a token may be
+    /// megabytes long, and copying it whole into an error could abort.
+    fn shown(&self) -> String {
+        match self {
+            Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => excerpt(s),
+            Tok::Str(s) => format!("'{}'", excerpt(s)),
+            Tok::Missing(_) => self.show(),
+        }
+    }
+}
+
+/// `tok` as [`Tok::show`] shows it, a word in upper case if `upper`,
+/// pushed onto `out` once there is room for it.
+fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
+    let (quote, text) = match tok {
+        Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
+        Tok::Str(s) => ("'", s.as_str()),
+        Tok::Missing(_) => {
+            let m = tok.show();
+            out.try_reserve(m.len()).map_err(|_| Error::invalid(NO_ROOM))?;
+            out.push_str(&m);
+            return Ok(());
+        }
+    };
+    out.try_reserve(text.len() + 2 * quote.len()).map_err(|_| Error::invalid(NO_ROOM))?;
+    out.push_str(quote);
+    if upper && matches!(tok, Tok::Word(_)) {
+        out.extend(text.chars().map(|c| c.to_ascii_uppercase()));
+    } else {
+        out.push_str(text);
+    }
+    out.push_str(quote);
+    Ok(())
+}
+
+/// `s` cut to 80 characters, with `...` if it was cut, for a message.
+fn excerpt(s: &str) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        head + "..."
+    } else {
+        head
     }
 }
 
@@ -1038,6 +1128,9 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
                         toks.push(tok);
                         i = next;
                     }
+                    // Running out of memory is an error, not a piece
+                    // that is not code.
+                    Err(e) if e.message == NO_ROOM => return Err(e),
                     Err(_) => {
                         ok = false;
                         break;
@@ -1144,7 +1237,19 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
     let c = b[i];
     let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     if c == b'\'' || c == b'"' {
+        // Where it ends, first, so that its memory is asked for before it
+        // is copied: a long one that did not fit aborted, taking R down.
+        let mut j = i + 1;
+        loop {
+            match b.get(j) {
+                None => return Err(Error::invalid(format!("setup {loc}: a quoted string is not closed"))),
+                Some(&q) if q == c && b.get(j + 1) == Some(&c) => j += 2,
+                Some(&q) if q == c => break,
+                Some(_) => j += 1,
+            }
+        }
         let mut s = Vec::new();
+        s.try_reserve_exact(j - i - 1).map_err(|_| Error::invalid(NO_ROOM))?;
         let mut j = i + 1;
         loop {
             match b.get(j) {
@@ -1160,8 +1265,10 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
                 }
             }
         }
-        // The source is valid UTF-8 and quotes are ASCII, so this is too.
-        return Ok((Tok::Str(String::from_utf8_lossy(&s).into_owned()), j + 1));
+        // The source is valid UTF-8 and quotes are ASCII, so this is too,
+        // and is moved, not copied.
+        let s = String::from_utf8(s).expect("a quoted string of UTF-8 text is UTF-8");
+        return Ok((Tok::Str(s), j + 1));
     }
     if c.is_ascii_alphabetic() || c == b'_' {
         let mut j = i;
@@ -1501,7 +1608,8 @@ fn parse_setup(
     // The step's state before a block comment read as code: what follows
     // the comment is in the step it interrupted, as SAS, which never
     // reads it, would have it.
-    let mut before_comment: Option<[bool; 6]> = None;
+    // The library too: a commented `PROC FORMAT LIBRARY=...` names none.
+    let mut before_comment: Option<([bool; 6], Rc<str>)> = None;
     // The block comment being read as code, by its file and where it
     // ends.
     let mut block: Option<(Option<usize>, usize)> = None;
@@ -1511,11 +1619,13 @@ fn parse_setup(
             Item::Comment(_) => None,
         };
         if comment != block {
-            if let Some(state) = before_comment.take() {
+            if let Some((state, lib)) = before_comment.take() {
                 [in_format, in_data, in_other_proc, step_input, after_delete, held] = state;
+                library = lib;
             }
             if comment.is_some() {
-                before_comment = Some([in_format, in_data, in_other_proc, step_input, after_delete, held]);
+                before_comment =
+                    Some(([in_format, in_data, in_other_proc, step_input, after_delete, held], Rc::clone(&library)));
             }
             block = comment;
         }
@@ -2330,7 +2440,7 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         match entry {
             Some(mut e) => {
                 if let Some(loc) = stray {
-                    let shown: Vec<String> = key.iter().map(Tok::show).collect();
+                    let shown: Vec<String> = key.iter().map(Tok::shown).collect();
                     warn(
                         warnings,
                         WarningKind::ValueLabelQuotes,
@@ -2345,7 +2455,7 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
                 labels.push(Some(e));
             }
             None => {
-                let shown: Vec<String> = key.iter().map(Tok::show).collect();
+                let shown: Vec<String> = key.iter().map(Tok::shown).collect();
                 warn(
                     warnings,
                     WarningKind::SkippedValueLabel,
@@ -2428,15 +2538,16 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
-    let mut name = match t.get(1) {
-        Some(Tok::Word(w)) => w.to_ascii_uppercase(),
-        Some(other) => other.show(),
-        None => String::new(),
-    };
+    // Its memory is asked for first: a name may be megabytes long, and a
+    // copy that did not fit aborted.
+    let mut name = String::new();
+    if let Some(x) = t.get(1) {
+        push_name(&mut name, x, true)?;
+    }
     // A member of a fileref's directory: `INFILE src('one.dat')`.
     if t.get(2).is_some_and(|x| x.is_sym("(")) {
         for x in t[2..].iter() {
-            name.push_str(&x.show());
+            push_name(&mut name, x, false)?;
             if x.is_sym(")") {
                 break;
             }
@@ -2448,8 +2559,9 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         // SAS reads the next INPUT's values from the file this one names.
         if name != layout.infile_name {
             return Err(st.error(&format!(
-                "this INFILE names {name}, and an earlier INFILE {}; one data file is read",
-                layout.infile_name
+                "this INFILE names {}, and an earlier INFILE {}; one data file is read",
+                excerpt(&name),
+                excerpt(&layout.infile_name)
             )));
         }
         if (fixed, lrecl) != (layout.fixed, layout.lrecl) {
@@ -2471,7 +2583,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
 fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut Vec<String>, seen: &mut HashSet<usize>) -> Result<()> {
     let mut i = 0;
     let unsupported = |i: usize| {
-        let rest: Vec<String> = t[i..].iter().take(4).map(Tok::show).collect();
+        let rest: Vec<String> = t[i..].iter().take(4).map(Tok::shown).collect();
         st.error(&format!(
             "INPUT form not supported at \"{}\": only column input (name [$] start-end) is read",
             rest.join(" ")
@@ -2542,7 +2654,7 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
     while i < t.len() {
         let name = match &t[i] {
             Tok::Word(n) => n.clone(),
-            other => return Err(st.error(&format!("LABEL: expected a name, not {}", other.show()))),
+            other => return Err(st.error(&format!("LABEL: expected a name, not {}", other.shown()))),
         };
         i += 1;
         let eq = t.get(i).is_some_and(|x| x.is_sym("="));
@@ -2760,7 +2872,7 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
                 names.push(n);
                 i += 1;
             }
-            (other, _) => return Err(st.error(&format!("FORMAT: unexpected {}", other.show()))),
+            (other, _) => return Err(st.error(&format!("FORMAT: unexpected {}", other.shown()))),
         }
     }
     for n in names {
@@ -3551,9 +3663,17 @@ impl Program {
         }
     }
 
-    /// The first `IF ... THEN DELETE` that drops a record, if any.
-    fn dropped_by(&self, data: &[u8], rec: &Rec) -> Option<usize> {
-        self.layout.deletes.iter().position(|c| self.test(data, rec, c, None))
+    /// The first `IF ... THEN DELETE` that drops a record, if any, and
+    /// whether a comparison of that statement read a field that is not a
+    /// number.
+    fn dropped_by(&self, data: &[u8], rec: &Rec) -> (Option<usize>, bool) {
+        for (i, c) in self.layout.deletes.iter().enumerate() {
+            let mut bad = false;
+            if self.test_reading(data, rec, c, None, &mut bad) {
+                return (Some(i), bad);
+            }
+        }
+        (None, false)
     }
 
     /// The raw value of variable `k`: its field, or its `INPUT(...)`;
@@ -3637,13 +3757,23 @@ impl Program {
 
     /// Whether `cond` holds; `current` is the target's value so far.
     fn test(&self, data: &[u8], rec: &Rec, cond: &Cond, current: Option<(usize, Val)>) -> bool {
+        self.test_reading(data, rec, cond, current, &mut false)
+    }
+
+    /// [`Self::test`], setting `bad` if a comparison it made read a field
+    /// that is not a number.
+    fn test_reading(&self, data: &[u8], rec: &Rec, cond: &Cond, current: Option<(usize, Val)>, bad: &mut bool) -> bool {
         match cond {
-            Cond::And(cs) => cs.iter().all(|c| self.test(data, rec, c, current)),
-            Cond::Or(cs) => cs.iter().any(|c| self.test(data, rec, c, current)),
+            Cond::And(cs) => cs.iter().all(|c| self.test_reading(data, rec, c, current, bad)),
+            Cond::Or(cs) => cs.iter().any(|c| self.test_reading(data, rec, c, current, bad)),
             Cond::Cmp { var, op, value } => {
                 let v = match current {
                     Some((k, v)) if k == *var => v,
-                    _ => self.base(data, rec, *var).0,
+                    _ => {
+                        let (v, b) = self.base(data, rec, *var);
+                        *bad |= b;
+                        v
+                    }
                 };
                 let ord = match (v, value) {
                     (Val::Str(s), Const::Str(t)) => padded_cmp(s, t),
@@ -3792,10 +3922,13 @@ type Moved = (u8, Vec<(f64, String)>, HashSet<u64>);
 /// code a recode sends to a letter moved to that letter (its text joined
 /// with others sent there), and each sent to `.` dropped. A code in
 /// `again`, which a later statement sets again, keeps its label as well.
+///
+/// Only the labels kept are copied: [`label_cost`] charges those, and
+/// copying the dropped ones too let many variables that each drop one
+/// long label copy it once each.
 fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)], again: &[u64]) -> Vec<ValueLabel> {
-    let mut labels: Vec<ValueLabel> = original.to_vec();
     if recoded.is_empty() {
-        return labels;
+        return original.to_vec();
     }
     let mut texts: HashMap<u64, &str> = HashMap::new();
     for l in original.iter().filter(|l| l.missing == 0) {
@@ -3819,7 +3952,11 @@ fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)], again: &[u64])
     }
     let recoded_keys: HashSet<u64> = recoded.iter().map(|&(x, _)| code_key(x)).collect();
     let again: HashSet<u64> = again.iter().copied().collect();
-    labels.retain(|l| l.missing != 0 || !recoded_keys.contains(&code_key(l.value)) || again.contains(&code_key(l.value)));
+    let mut labels: Vec<ValueLabel> = original
+        .iter()
+        .filter(|l| l.missing != 0 || !recoded_keys.contains(&code_key(l.value)) || again.contains(&code_key(l.value)))
+        .cloned()
+        .collect();
     for (m, mut texts, _) in moved {
         texts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut text: Vec<String> = labels.iter().filter(|l| l.missing == m).map(|l| l.text.clone()).collect();
@@ -3922,6 +4059,12 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saturated_cost_is_over_the_allowance() {
+        assert!(usize::MAX > work_allowance(usize::MAX));
+        assert!(usize::MAX > label_allowance(usize::MAX));
+    }
 
     #[test]
     fn tokens() {
