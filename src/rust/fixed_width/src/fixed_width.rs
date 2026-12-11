@@ -1670,10 +1670,14 @@ fn parse_setup(
             // A string's LENGTH is skipped, but the bytes it gives
             // numbers count.
             "LENGTH" => {
-                text_lengths.extend(st.toks.iter().filter_map(|t| match t {
-                    Tok::Word(w) => Some(w.to_ascii_lowercase()),
-                    _ => None,
-                }));
+                // The names it declares: not `LENGTH`, nor `DEFAULT=`.
+                for (i, t) in st.toks.iter().enumerate().skip(1) {
+                    if let Tok::Word(w) = t {
+                        if !st.toks.get(i + 1).is_some_and(|x| x.is_sym("=")) {
+                            text_lengths.insert(w.to_ascii_lowercase());
+                        }
+                    }
+                }
                 length_bytes(st, &mut sizes);
                 warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
             }
@@ -1683,7 +1687,7 @@ fn parse_setup(
                 // In the step, FORMAT makes a column of a name not yet
                 // defined, as LENGTH does.
                 if in_data {
-                    for (loc, name, _, _) in &formats[from..] {
+                    for ((loc, name, _, _), &is_text) in formats[from..].iter().zip(&text) {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
                         let lower = name.to_ascii_lowercase();
                         if !list && layout.find(name).is_none() && length_seen.insert(lower.clone()) {
@@ -1691,7 +1695,7 @@ fn parse_setup(
                             // A character format that first defines a
                             // string sets its length in SAS: `$CHAR1.` makes
                             // `S` one byte, though INPUT reads two columns.
-                            if text.contains(&lower) && !text_lengths.contains(&lower) {
+                            if is_text && !text_lengths.contains(&lower) {
                                 let message = format!(
                                     "{loc}: FORMAT gives {name} a character format before INPUT or LENGTH defines it; SAS takes {name}'s length \
                                      from the format, which can cut its values, but here {name} is read from all its INPUT columns"
@@ -2538,13 +2542,11 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `FORMAT`'s pairs: each name with its format's name in lower case, or
 /// `None` when it is given a SAS format or none, which takes away the
 /// value labels an earlier `FORMAT` gave it.
-/// Returns the names given a character format, in lower case.
-fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<HashSet<String>> {
-    let mut text = HashSet::new();
+/// Returns, per pair added, whether its format is a character format.
+fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<Vec<bool>> {
+    let mut text = Vec::new();
     format_pairs(st, |n, f| {
-        if matches!(f, Pair::Text) {
-            text.insert(n.to_ascii_lowercase());
-        }
+        text.push(matches!(f, Pair::Text));
         let f = match f {
             Pair::Value(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::Text | Pair::None => None,

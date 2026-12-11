@@ -1712,6 +1712,11 @@ fn a_character_format_before_input_warns() {
         let g = read(setup, "12\n", Recodes::Setup);
         assert!(!g.warnings.iter().any(|w| w.1.contains("character format")), "{setup}: {:?}", g.warnings);
     }
+    // A variable named LENGTH, or a second pair after a numeric first.
+    let g = read("DATA; LENGTH T $ 2; FORMAT LENGTH $CHAR1.; INPUT T $ 1-2 LENGTH $ 3-4;", "ABCD\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT gives LENGTH a character format")), "{:?}", g.warnings);
+    let g = read("DATA; FORMAT S 3. S $CHAR1.; INPUT S $ 1-2;", "AB\n", Recodes::Setup);
+    assert!(!g.warnings.iter().any(|w| w.1.contains("character format")), "{:?}", g.warnings);
 }
 
 #[test]
