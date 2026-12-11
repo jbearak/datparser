@@ -1492,8 +1492,8 @@ fn parse_setup(
                     // `WORK.FORMATS`, and `work.other` another catalog.
                     library = match at.map(|i| &st.toks[i + 2..]) {
                         Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase(),
-                        // `work.a` lexes as `work` and the missing value `.a`.
-                        Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != UNDERSCORE => {
+                        // `work.a` lexes as `work` and the missing value `.a` (`work._` as `._`).
+                        Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != SYSTEM => {
                             format!("{l}{}", Tok::Missing(*c).show()).to_ascii_uppercase()
                         }
                         Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()),
