@@ -1297,8 +1297,8 @@ fn commented_format(body: &str) -> Result<bool> {
             // prose, not an error.
             let long = format.toks.iter().any(|t| matches!(t, Tok::Word(w) if w.len() > MAX_NAME));
             let (mut any, mut value, mut bare) = (false, false, false);
-            // A format with no name before it, `X yn8.2 retired.`, is
-            // prose too.
+            // In one with no `yn.`, a format with no name before it,
+            // `X yn8.2 retired.`, is prose too.
             format_pairs(format, |_, f| match f {
                 Pair::Value(_) => (any, value) = (true, true),
                 // `yn8.2` may be the setup's too: see [`decimal_comment`].
@@ -1306,7 +1306,7 @@ fn commented_format(body: &str) -> Result<bool> {
                 Pair::Other(_) | Pair::Text => {}
                 Pair::None => bare = true,
             })
-            .is_ok_and(|loose| !loose)
+            .is_ok_and(|loose| value || !loose)
                 && any
                 && !bare
                 && (value || !long)
@@ -2130,23 +2130,20 @@ fn parse_setup(
             }
             _ => {}
         }
-        // A commented FORMAT read for its decimal formats stays a comment
-        // if none of them is the setup's, or if it names a variable not
-        // yet defined: prose such as `X yn8.2 was added in SAS 9.4`. One
-        // that also gives `yn.` is read as before unless it gives a format
-        // with decimals too: then a name not yet defined keeps it a
-        // comment as well, whether or not a VALUE defines the format yet.
-        if head == "FORMAT" && st.comment.is_some() {
-            let value = value_pair(st);
-            let (mut setup, mut decimal, mut unknown) = (false, false, false);
+        // A commented FORMAT read only for its decimal formats stays a
+        // comment if none of them is the setup's, or if it names a
+        // variable not yet defined: prose such as `X yn8.2 was added in
+        // SAS 9.4`. One that also gives `yn.` is read whole, whatever
+        // else it gives: a name not yet defined there warns, as it does
+        // uncommented.
+        if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
+            let (mut setup, mut unknown) = (false, false);
             format_pairs(st, |n, f| {
                 setup |= user_decimal(&layout.formats, &f);
-                decimal |= matches!(f, Pair::Decimal(_) | Pair::Other(true));
                 let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| n.eq_ignore_ascii_case(l));
                 unknown |= !list && layout.find(n).is_none();
             })?;
-            let prose = if value { decimal && unknown } else { !setup || unknown };
-            if prose {
+            if !setup || unknown {
                 continue;
             }
         }
@@ -3267,7 +3264,8 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that
 /// also gives another format, `/* FORMAT X yn8.2 Y 8.; */`, is read
 /// whole, as `/* FORMAT X yn8. Y 8.; */` is. Either kind stays a
-/// comment if it names a variable not yet defined.
+/// comment if it names a variable not yet defined; one that also gives
+/// `yn.` does not, and is read whole, as before.
 fn decimal_comment(st: &Statement) -> bool {
     let mut other = false;
     st.comment.is_some() && format_pairs(st, |_, f| other |= !matches!(f, Pair::Decimal(_) | Pair::Other(true))).is_ok() && !other

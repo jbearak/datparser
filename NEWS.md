@@ -7,14 +7,6 @@
   flag 1='Retired'; RUN; */`, stays a comment. Its `VALUE` replaced the
   setup's live one. `LIBRARY=`, `CNTLOUT=`, `FMTLIB` and the other
   options still read.
-* A commented `FORMAT` that gives a format with no name before it,
-  `/* FORMAT X flag8.2 retired.; */` or `/* FORMAT X flag. 8.; */`,
-  stays a comment. It gave `X` `flag`'s labels. Uncommented, the loose
-  format is ignored, as before.
-* A commented `FORMAT` that gives both `flag.` and a format with
-  decimals stays a comment if it names a variable not yet defined, as
-  one of decimal formats alone does: `INPUT X 1 @; /* FORMAT X flag8.2
-  Y flag.; */ INPUT Y 2;` labelled both.
 * `INFILE '("a.dat")'` names `a.dat`. After `INFILE 'a.dat'` it was an
   error, as if it named another file.
 * `INFILE (f)` no longer warns that `f` is an option it does not read,
@@ -32,10 +24,15 @@
   format there, such as `COMMA8.2` or `8.2`, takes no labels away. One
   that also gives a format without decimals is read whole, as
   uncommented: `/* FORMAT X flag8.2 Y 8.; */` takes `Y`'s labels away.
-  Either kind stays a comment if none of its formats is the setup's, or
-  if it names a variable not yet defined, by `INPUT` or an assignment
-  before it: prose such as `/* FORMAT X flag8.2 was added in 2020; */`
-  gave `X` `flag`'s labels.
+  Unless it also gives a format such as `flag.`, either kind stays a
+  comment if none of its formats is the setup's, if it names a
+  variable not yet defined, by `INPUT` or an assignment before it, or
+  if it gives a format with no name before it: prose such as
+  `/* FORMAT X flag8.2 was added in 2020; */` or `/* FORMAT X flag8.2
+  retired.; */` would give `X` `flag`'s labels. One that also gives
+  `flag.` is read whole, as before: `/* FORMAT X flag. Y flag8.2 GONE
+  flag.; */` labels `X` and `Y`, and warns that `INPUT` does not
+  define `GONE`.
 * A second `INFILE` naming a list of one other file,
   `INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat');`, is an error, as
   one naming the other file without the brackets was: every such list

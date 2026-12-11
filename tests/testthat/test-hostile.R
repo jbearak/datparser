@@ -556,21 +556,21 @@ test_that("a numeric LENGTH before a string INPUT, and INPUT() widths outside 1 
 
 test_that("prose in a commented PROC FORMAT or FORMAT, and a name not yet defined, leave labels alone", {
   fmt <- "PROC FORMAT; VALUE flag 1='Yes'; RUN;"
-  # A mixed comment with the setup's decimal format names Y before INPUT does.
-  f <- hostile_files(c(fmt, "DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;"), "11")
-  df <- read_fixed_width(f[["data"]], f[["setup"]])
-  expect_null(attr(df$X, "labels"))
-  expect_null(attr(df$Y, "labels"))
-  # So it does when VALUE comes after it.
-  f <- hostile_files(c("DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;", fmt), "11")
-  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
-  expect_null(attr(df$X, "labels"))
-  expect_null(attr(df$Y, "labels"))
-  # A format with no name before it is prose.
-  for (comment in c("/* FORMAT X flag8.2 retired.; */", "/* FORMAT X flag. 8.; */")) {
-    f <- hostile_files(c(fmt, "DATA; INPUT X 1;", comment), "1")
-    expect_null(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"))
+  # A comment that also gives `flag.` is read whole, though it names Y
+  # before INPUT does, and whether VALUE comes before it or after.
+  for (setup in list(c(fmt, "DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;"),
+                     c("DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;", fmt))) {
+    f <- hostile_files(setup, "11")
+    expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_identical(attr(df$X, "labels"), c(Yes = 1))
+    expect_identical(attr(df$Y, "labels"), c(Yes = 1))
   }
+  # In a comment of decimal formats, a format with no name before it is prose.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1;", "/* FORMAT X flag8.2 retired.; */"), "1")
+  expect_null(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"))
+  # One that also gives `flag.` is read whole, the loose format ignored.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1;", "/* FORMAT X flag. 8.; */"), "1")
+  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
   # Uncommented, the loose format is ignored, as before.
   f <- hostile_files(c(fmt, "DATA; INPUT X 1; FORMAT X flag. 8.;"), "1")
   expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
@@ -605,4 +605,24 @@ test_that("a quoted list of one file is that file, and INFILE (f) has no options
     expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
     expect_identical(df$X, 1L)
   }
+})
+
+test_that("a commented FORMAT giving `flag.` and a format with decimals is read whole", {
+  fmt <- "PROC FORMAT; VALUE flag 1='Yes' 2='No'; RUN;"
+  # A name INPUT never defines warns, and X keeps its labels.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2 W 3; /* FORMAT X flag. W 8.2 GONE flag.; */"), c("123", "213"))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "FORMAT names GONE, which INPUT does not define",
+                 class = "datparser_fixed_width_warning")
+  expect_identical(attr(df$X, "labels"), c(Yes = 1, No = 2))
+  expect_null(attr(df$W, "labels"))
+  # Before INPUT, it warns that SAS orders the columns otherwise.
+  f <- hostile_files(c(fmt, "DATA; /* FORMAT X flag. W 8.2; */ INPUT X 1 Y 2 W 3;"), c("123", "213"))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "before INPUT defines",
+                 class = "datparser_fixed_width_warning")
+  expect_identical(attr(df$X, "labels"), c(Yes = 1, No = 2))
+  # The setup's decimal format there gives its labels too.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2; /* FORMAT X flag. Y flag8.2 GONE flag.; */"), "12")
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "FORMAT names GONE",
+                 class = "datparser_fixed_width_warning")
+  expect_identical(attr(df$Y, "labels"), c(Yes = 1, No = 2))
 })
