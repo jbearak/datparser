@@ -2120,7 +2120,7 @@ fn white_in_text(st: &Statement, warnings: &mut Vec<FixedWidthWarning>) {
     let ends_white = |s: &str| s.as_bytes().iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ');
     if st.toks.iter().any(|t| matches!(t, Tok::Str(s) if ends_white(s))) {
         let message = format!(
-            "{}: a quoted text ends in a tab or other white space that is not a blank; it is compared without it, as fields are, where SAS keeps it",
+            "{}: IF drops a quoted text's trailing tab or other white space that is not a blank, as it drops a field's; SAS keeps it",
             st.loc
         );
         warn(warnings, WarningKind::SkippedStatement, message);

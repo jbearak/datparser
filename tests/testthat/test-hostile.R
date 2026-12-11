@@ -277,10 +277,13 @@ test_that("a compared text that ends in a tab warns", {
   # The tab is dropped, as a field's trailing tabs and blanks are, so
   # the record "A " matches 'A<tab>' where SAS's would not.
   f <- hostile_files("DATA; INPUT S $ 1-2; IF S = 'A\t' THEN DELETE;", c("A ", "B "))
-  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "ends in a tab", class = "datparser_fixed_width_warning")
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "trailing tab", class = "datparser_fixed_width_warning")
   expect_identical(df$S, "B")
   f <- hostile_files("DATA; INPUT S $ 1-2; IF S IN ('C', 'A\t') THEN S = 'Z';", c("A ", "B "))
-  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "ends in a tab", class = "datparser_fixed_width_warning")
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]]), "trailing tab", class = "datparser_fixed_width_warning")
+  f <- hostile_files("DATA; INPUT S $ 1-2; IF S = 'A' THEN S = 'Z\t';", c("A ", "B "))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "trailing tab", class = "datparser_fixed_width_warning")
+  expect_identical(df$S, c("Z", "B"))
   # Trailing blanks do not warn.
   f <- hostile_files("DATA; INPUT S $ 1-2; IF S = 'A ' THEN DELETE;", c("A ", "B "))
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
@@ -288,7 +291,7 @@ test_that("a compared text that ends in a tab warns", {
   f <- hostile_files("DATA; INPUT S $ 1-2; /* IF S = 'A\t' THEN S = ''; */", c("A ", "B "))
   expect_warning(
     df <- read_fixed_width(f[["data"]], f[["setup"]], include_commented_recodes = TRUE),
-    "ends in a tab", class = "datparser_fixed_width_warning"
+    "trailing tab", class = "datparser_fixed_width_warning"
   )
   expect_identical(df$S, c("", "B"))
 })
