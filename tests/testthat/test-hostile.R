@@ -417,6 +417,11 @@ test_that("a list of files written in INFILE or FILENAME's quoted name is refuse
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "wildcard")
   f <- hostile_files(c("FILENAME w 'dir/*.dat';", "DATA; INFILE w; INPUT X 1;"), "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  f <- hostile_files(c("FILENAME w ('dir/*.dat');", "DATA; INFILE w; INPUT X 1;"), "1")
+  expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "list of files")
+  # A URL's `?` is not a wildcard.
+  f <- hostile_files(c("FILENAME w URL 'https://example.org/x?year=2002';", "DATA; INFILE w; INPUT X 1;"), "1")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
 })
 
 test_that("an assigned text cut inside a UTF-8 character warns", {
@@ -468,10 +473,15 @@ test_that("a missing number assigned to a string is refused, and a commented one
 test_that("a numeric LENGTH before a string INPUT, and INPUT() widths outside 1 to 32, are refused", {
   f <- hostile_files("DATA; LENGTH S 8; INPUT S $ 1;", "A")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "LENGTH gives S the length of a number")
+  f <- hostile_files("DATA; LENGTH R $ 1 S 8; INPUT S $ 1 R $ 2;", "AB")
+  expect_error(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]])), "LENGTH gives S the length of a number")
+  # Another DATA step's LENGTH is another data set's.
+  f <- hostile_files("DATA first; LENGTH S 8; RUN; DATA second; INPUT S $ 1;", "A")
+  expect_identical(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))$S, "A")
   f <- hostile_files("DATA; INPUT S $ 1; LENGTH S 8;", "A")
   expect_identical(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))$S, "A")
-  for (w in c(0, 33)) {
-    f <- hostile_files(sprintf("DATA; INPUT S $ 1; X=INPUT(S,%d.);", w), "7")
+  for (w in c("0", "33", "18446744073709551616")) {
+    f <- hostile_files(sprintf("DATA; INPUT S $ 1; X=INPUT(S,%s.);", w), "7")
     expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "not 1 to 32")
   }
   f <- hostile_files("DATA; INPUT S $ 1; X=INPUT(S,32.);", "7")

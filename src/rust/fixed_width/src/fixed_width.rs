@@ -433,8 +433,9 @@ impl<'d> FixedWidth<'d> {
         // String fields of a lone `.` that a condition compares as it
         // would not compare a blank: SAS's column input reads them as
         // blank, so its rows or values may differ.
+        // Those of the columns asked for, and of every record selection.
         let mut dot_vars = Vec::new();
-        let sets = program.steps.iter().flatten().filter_map(|s| match s {
+        let sets = program.steps.iter().zip(&wanted).filter(|(_, &w)| w).flat_map(|(s, _)| s).filter_map(|s| match s {
             Step::Set { cond, .. } => Some(cond),
             Step::Recode(_) => None,
         });
@@ -444,9 +445,15 @@ impl<'d> FixedWidth<'d> {
         dot_vars.sort_unstable();
         dot_vars.dedup();
         let dot_vars: Vec<(usize, (usize, usize))> = dot_vars.into_iter().filter_map(|k| program.layout.vars[k].cols.map(|c| (k, c))).collect();
-        select_cost = select_cost.saturating_add(records.len().saturating_mul(dot_vars.len()));
-        if select_cost > allowance {
-            return Err(too_much("selecting the records"));
+        if !dot_vars.is_empty() {
+            // Each field is trimmed, which reads its bytes.
+            let all = Lengths::new(&records);
+            for &(k, _) in &dot_vars {
+                select_cost = select_cost.saturating_add(all.rows()).saturating_add(program.field_bytes(k, &all));
+            }
+            if select_cost > allowance {
+                return Err(too_much("selecting the records"));
+            }
         }
         let mut dots = vec![(0usize, 0usize); dot_vars.len()];
         for r in &records {
@@ -1724,6 +1731,10 @@ fn parse_setup(
     // The names a string's LENGTH in the step gave, in lower case: a
     // FORMAT after it does not set their length.
     let mut text_lengths: HashSet<String> = HashSet::new();
+    // The names this DATA step's LENGTH gives a number's length before
+    // INPUT defines them, in lower case, and where: SAS makes each a
+    // number, and an INPUT reading it as a string is an error there.
+    let mut step_numbers: HashMap<String, Loc> = HashMap::new();
     // Whether such a LENGTH names a list such as `S1-S3`, whose names
     // are not all in `text_lengths`.
     let mut text_length_lists = false;
@@ -1824,9 +1835,13 @@ fn parse_setup(
                     let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
                     // The list may also be one quoted string:
                     // `FILENAME f '("a.dat" "b.dat")'`.
-                    // A wildcard, `FILENAME f 'dir/*.dat'`, names every file that matches.
-                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1 || wildcard(s));
-                    if (st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1) || quoted {
+                    // A wildcard, `FILENAME f 'dir/*.dat'` or `('dir/*.dat')`,
+                    // names every file that matches; not in a URL's `?`.
+                    let disk = open == 2 || st.toks[2].is_word("DISK");
+                    let names = if st.toks.get(open).is_some_and(|x| x.is_sym("(")) { &st.toks[open + 1..] } else { st.toks.get(open..open + 1).unwrap_or(&[]) };
+                    let wild = disk && names.iter().take_while(|x| !x.is_sym(")")).any(|x| matches!(x, Tok::Str(s) if wildcard(s)));
+                    let quoted = matches!(st.toks.get(open), Some(Tok::Str(s)) if quoted_list(s) > 1);
+                    if (st.toks.get(open).is_some_and(|x| x.is_sym("(")) && files > 1) || quoted || wild {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
                     } else {
                         layout.concatenated.remove(&fileref.to_ascii_uppercase());
@@ -1857,6 +1872,7 @@ fn parse_setup(
                 if in_data {
                     let from = lengths.len();
                     length_names(st, &layout, &mut lengths);
+                    number_lengths(st, &layout, &mut step_numbers);
                     for n in &lengths[from..] {
                         let lower = n.1.to_ascii_lowercase();
                         label_only.remove(&lower);
@@ -1979,6 +1995,7 @@ fn parse_setup(
                 // every DATA statement after it.
                 text_lengths = HashSet::new();
                 text_length_lists = false;
+                step_numbers = HashMap::new();
                 step_input = false;
                 continue;
             }
@@ -2026,7 +2043,9 @@ fn parse_setup(
                     warn_unheld(st, warnings);
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
+                let from = layout.vars.len();
                 parse_input(st, &st.toks[1..], &mut layout, &mut duplicates, &mut seen)?;
+                number_as_text(&layout, from, &step_numbers)?;
                 saw_input = true;
                 step_input = true;
             }
@@ -2035,7 +2054,9 @@ fn parse_setup(
                     warn_unheld(st, warnings);
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
+                let from = layout.vars.len();
                 parse_input(st, &st.toks[2..], &mut layout, &mut duplicates, &mut seen)?;
+                number_as_text(&layout, from, &step_numbers)?;
                 step_input = true;
             }
             // Read once every INPUT is: telling a label with stray quotes
@@ -2066,6 +2087,7 @@ fn parse_setup(
             "LENGTH" => {
                 // The names it declares: not `LENGTH`, nor `DEFAULT=`.
                 text_length_lists |= st.toks.iter().any(|t| t.is_sym("-") || t.is_sym("--"));
+                number_lengths(st, &layout, &mut step_numbers);
                 for (i, t) in st.toks.iter().enumerate().skip(1) {
                     if let Tok::Word(w) = t {
                         if !st.toks.get(i + 1).is_some_and(|x| x.is_sym("=")) {
@@ -2141,11 +2163,6 @@ fn parse_setup(
     // Names INPUT never defines that a LENGTH, FORMAT or LABEL warned
     // about, in lower case: each is warned about once.
     let mut warned: HashSet<String> = HashSet::new();
-    // A numeric LENGTH before INPUT makes the name a number in SAS; an
-    // INPUT that then reads it as a string is an error there.
-    if let Some((loc, name, ..)) = lengths.iter().find(|n| n.3 == "LENGTH" && layout.find(&n.1).is_some_and(|k| layout.vars[k].is_str)) {
-        return Err(Error::invalid(format!("setup {loc}: LENGTH gives {name} the length of a number, and INPUT reads it as a string")));
-    }
     length_order(&layout, &lengths, &mut warned, warnings);
     // The last LENGTH to name a number decides; DEFAULT= gives the rest.
     let default = sizes.iter().rev().find(|s| s.0.is_none()).map(|s| s.1);
@@ -3138,6 +3155,41 @@ fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<Named>) {
     }
 }
 
+/// Add to `out` the names `LENGTH` gives a number's length, `S 8` in
+/// `LENGTH R $ 1 S 8`, that no variable has yet.
+fn number_lengths(st: &Statement, layout: &Layout, out: &mut HashMap<String, Loc>) {
+    let t = &st.toks;
+    let (mut names, mut text) = (Vec::new(), false);
+    let mut i = 1;
+    while i < t.len() {
+        match &t[i] {
+            // `DEFAULT=n`.
+            Tok::Word(_) if t.get(i + 1).is_some_and(|x| x.is_sym("=")) => i += 2,
+            Tok::Word(w) => names.push(w),
+            Tok::Sym(x) if x == "$" => text = true,
+            Tok::Num(_) => {
+                for n in names.drain(..).filter(|n| !text && layout.find(n).is_none()) {
+                    out.entry(n.to_ascii_lowercase()).or_insert(st.loc);
+                }
+                text = false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Fails if `INPUT` read as a string a variable from `from` on that this
+/// step's `LENGTH` gave a number's length.
+fn number_as_text(layout: &Layout, from: usize, numbers: &HashMap<String, Loc>) -> Result<()> {
+    for v in layout.vars[from..].iter().filter(|v| v.is_str) {
+        if let Some(loc) = numbers.get(&v.name.to_ascii_lowercase()) {
+            return Err(Error::invalid(format!("setup {loc}: LENGTH gives {} the length of a number, and INPUT reads it as a string", v.name)));
+        }
+    }
+    Ok(())
+}
+
 /// The bytes a numeric `LENGTH a b 4 c 3 DEFAULT=5` gives each name, in
 /// lower case, and `None` with `DEFAULT=`'s.
 fn length_bytes(st: &Statement, out: &mut Vec<(Option<String>, usize)>) {
@@ -3442,14 +3494,17 @@ fn parse_assign_input(st: &Statement, layout: &mut Layout, warnings: &mut Vec<Fi
         [Tok::Word(name), eq, f, open, Tok::Word(src), comma, Tok::Num(w), close]
             if eq.is_sym("=") && f.is_word("INPUT") && open.is_sym("(") && comma.is_sym(",") && close.is_sym(")") =>
         {
-            w.strip_suffix('.').and_then(|w| w.parse::<usize>().ok()).map(|width| (name, src, width))
+            // SAS's w. informat reads 1 to 32 characters.
+            match w.strip_suffix('.').filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())) {
+                Some(w) => match w.parse::<usize>() {
+                    Ok(width) if (1..=32).contains(&width) => Some((name, src, width)),
+                    _ => return Err(st.error(&format!("INPUT(): a width of {} is not 1 to 32, the widths SAS reads a number in", excerpt(w)))),
+                },
+                None => None,
+            }
         }
         _ => None,
     };
-    // SAS's w. informat reads 1 to 32 characters.
-    if let Some((_, _, width)) = parsed.filter(|p| !(1..=32).contains(&p.2)) {
-        return Err(st.error(&format!("INPUT(): a width of {width} is not 1 to 32, the widths SAS reads a number in")));
-    }
     let Some((name, src, width)) = parsed else {
         warn(warnings, WarningKind::SkippedStatement, format!("skipped {}", st.show()));
         return Ok(());
