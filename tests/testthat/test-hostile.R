@@ -561,6 +561,11 @@ test_that("prose in a commented PROC FORMAT or FORMAT, and a name not yet define
   df <- read_fixed_width(f[["data"]], f[["setup"]])
   expect_null(attr(df$X, "labels"))
   expect_null(attr(df$Y, "labels"))
+  # So it does when VALUE comes after it.
+  f <- hostile_files(c("DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;", fmt), "11")
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_null(attr(df$X, "labels"))
+  expect_null(attr(df$Y, "labels"))
   # A format with no name before it is prose.
   for (comment in c("/* FORMAT X flag8.2 retired.; */", "/* FORMAT X flag. 8.; */")) {
     f <- hostile_files(c(fmt, "DATA; INPUT X 1;", comment), "1")
@@ -571,9 +576,10 @@ test_that("prose in a commented PROC FORMAT or FORMAT, and a name not yet define
   expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
   # A PROC FORMAT header of prose.
   live <- "PROC FORMAT; VALUE flag 1='Current'; RUN;"
-  f <- hostile_files(c(live, "/* PROC FORMAT is shown here for reference; VALUE flag 1='Retired'; RUN; */",
-                       "DATA; INPUT X 1; FORMAT X flag.;"), "1")
-  expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Current = 1))
+  for (header in c("PROC FORMAT is shown here for reference", "PROC FORMAT MAXLABLEN=40 (shown here for reference)")) {
+    f <- hostile_files(c(live, sprintf("/* %s; VALUE flag 1='Retired'; RUN; */", header), "DATA; INPUT X 1; FORMAT X flag.;"), "1")
+    expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Current = 1))
+  }
   # Its options are still read.
   for (header in c("PROC FORMAT", "proc format library=x", "PROC FORMAT LIB=w.c", "PROC FORMAT LIBRARY='c:\\f' CNTLOUT=a.b FMTLIB",
                    "PROC FORMAT NOREPLACE PAGE MAXLABLEN=40")) {
@@ -592,7 +598,9 @@ test_that("a quoted list of one file is that file, and INFILE (f) has no options
   }
   f <- hostile_files("DATA; INFILE 'a.dat'; INPUT A 1 @; INFILE '(\"b.dat\")'; INPUT B 2;", "34")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "names 'b.dat', and an earlier INFILE 'a.dat'")
-  f <- hostile_files("FILENAME f 'a.dat'; DATA; INFILE (f); INPUT X 1;", "1")
-  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
-  expect_identical(df$X, 1L)
+  for (ref in c("f", "obs")) {
+    f <- hostile_files(sprintf("FILENAME %s 'a.dat'; DATA; INFILE (%s); INPUT X 1;", ref, ref), "1")
+    expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_identical(df$X, 1L)
+  }
 })

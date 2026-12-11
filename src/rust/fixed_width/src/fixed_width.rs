@@ -1331,6 +1331,7 @@ fn format_options(t: &[Tok]) -> bool {
         if !(VALUED.iter().any(|v| t[i].is_word(v)) && t.get(i + 1).is_some_and(|x| x.is_sym("="))) {
             return false;
         }
+        let data_set = t[i].is_word("CNTLIN") || t[i].is_word("CNTLOUT");
         i += 2;
         if !matches!(t.get(i), Some(Tok::Word(_) | Tok::Str(_) | Tok::Num(_))) {
             return false;
@@ -1343,7 +1344,7 @@ fn format_options(t: &[Tok]) -> bool {
             _ => {}
         }
         // A data set's options, `CNTLIN=f(WHERE=(...))`.
-        if t.get(i).is_some_and(|x| x.is_sym("(")) {
+        if data_set && t.get(i).is_some_and(|x| x.is_sym("(")) {
             let mut depth = 0usize;
             while i < t.len() {
                 if t[i].is_sym("(") {
@@ -2119,18 +2120,20 @@ fn parse_setup(
         // A commented FORMAT read for its decimal formats stays a comment
         // if none of them is the setup's, or if it names a variable not
         // yet defined: prose such as `X yn8.2 was added in SAS 9.4`. One
-        // that also gives `yn.` is read as before unless it gives the
-        // setup's `yn8.2` too: then a name not yet defined keeps it a
-        // comment as well.
+        // that also gives `yn.` is read as before unless it gives a format
+        // with decimals too: then a name not yet defined keeps it a
+        // comment as well, whether or not a VALUE defines the format yet.
         if head == "FORMAT" && st.comment.is_some() {
             let value = value_pair(st);
-            let (mut decimal, mut unknown) = (false, false);
+            let (mut setup, mut decimal, mut unknown) = (false, false, false);
             format_pairs(st, |n, f| {
-                decimal |= user_decimal(&layout.formats, &f);
+                setup |= user_decimal(&layout.formats, &f);
+                decimal |= matches!(f, Pair::Decimal(_) | Pair::Other(true));
                 let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| n.eq_ignore_ascii_case(l));
                 unknown |= !list && layout.find(n).is_none();
             })?;
-            if (!value || decimal) && (!decimal || unknown) {
+            let prose = if value { decimal && unknown } else { !setup || unknown };
+            if prose {
                 continue;
             }
         }
@@ -2901,15 +2904,23 @@ fn whole_as_written(n: &str) -> bool {
 fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
     let t = &st.toks;
     let (mut fixed, mut lrecl) = (false, None);
+    // The file is the first token, with a member in parentheses after a
+    // fileref, or a list in them, `INFILE (f)`: the options start after
+    // it.
+    let start = if t.get(1).is_some_and(|x| x.is_sym("(")) || t.get(2).is_some_and(|x| x.is_sym("(")) {
+        (2..t.len()).find(|&j| t[j].is_sym(")")).map_or(t.len(), |j| j + 1)
+    } else {
+        2
+    };
     for i in 1..t.len() {
         // Options that change which records, or which bytes of them,
         // hold the values: the reader reads every line by column.
         let changes = ["FIRSTOBS", "OBS", "DLM", "DLMSTR", "DELIMITER", "DSD"];
         // The first token names the file, which may be any word.
-        if let Some(opt) = changes.iter().find(|o| i > 1 && t[i].is_word(o)) {
+        if let Some(opt) = changes.iter().find(|o| i >= start && t[i].is_word(o)) {
             warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's {opt} is ignored; every record is read, by column", st.loc));
         }
-        let option = |o: &str| i > 1 && t[i].is_word(o) && t.get(i + 1).is_some_and(|x| x.is_sym("="));
+        let option = |o: &str| i >= start && t[i].is_word(o) && t.get(i + 1).is_some_and(|x| x.is_sym("="));
         if let Some(opt) = ["LINESIZE", "LS"].into_iter().find(|o| option(o)) {
             warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's {opt} is ignored; every byte of a record is read", st.loc));
         }
@@ -2922,7 +2933,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
             warn(warnings, WarningKind::SkippedStatement, message);
         }
         // SAS moves what follows a tab to the next multiple of 8, plus 1.
-        if i > 1 && t[i].is_word("EXPANDTABS") {
+        if i >= start && t[i].is_word("EXPANDTABS") {
             warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's EXPANDTABS is ignored; a tab is read as one byte", st.loc));
         }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
@@ -2968,14 +2979,8 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         "EXPANDTABS", "MISSOVER", "TRUNCOVER", "PAD", "NOPAD", "FLOWOVER", "END", "EOF", "LENGTH", "COLUMN", "COL", "LINE", "BLKSIZE",
         "SHAREBUFFERS", "SHAREBUFS", "UNBUFFERED",
     ];
-    // The file is the first token, with a member in parentheses after a
-    // fileref; an option's value follows `=`, and `'09'x` ends in a word.
-    // A list, `INFILE (f)`, ends at its `)` too.
-    let mut i = if t.get(1).is_some_and(|x| x.is_sym("(")) || t.get(2).is_some_and(|x| x.is_sym("(")) {
-        (2..t.len()).find(|&j| t[j].is_sym(")")).map_or(t.len(), |j| j + 1)
-    } else {
-        2
-    };
+    // An option's value follows `=`, and `'09'x` ends in a word.
+    let mut i = start;
     // The first five names are shown: a statement may hold millions.
     let (mut unknown, mut more): (Vec<&str>, bool) = (Vec::new(), false);
     while i < t.len() {
@@ -3249,8 +3254,7 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that
 /// also gives another format, `/* FORMAT X yn8.2 Y 8.; */`, is read
 /// whole, as `/* FORMAT X yn8. Y 8.; */` is. Either kind stays a
-/// comment if it names a variable not yet defined and gives one of the
-/// setup's formats with decimals, as `yn8.2`.
+/// comment if it names a variable not yet defined.
 fn decimal_comment(st: &Statement) -> bool {
     let mut other = false;
     st.comment.is_some() && format_pairs(st, |_, f| other |= !matches!(f, Pair::Decimal(_) | Pair::Other(true))).is_ok() && !other
@@ -3415,16 +3419,9 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
     let mut loose = false;
     let mut i = 1;
     while i < t.len() {
-        let format = match (&t[i], t.get(i + 1)) {
-            (Tok::Word(_), Some(Tok::Missing(SYSTEM))) => true,
-            (Tok::Word(_), Some(Tok::Num(d))) => d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start,
-            (Tok::Sym(s), Some(Tok::Word(_) | Tok::Num(_))) => s == "$",
-            (Tok::Num(_), _) => true,
-            _ => false,
-        };
-        loose |= format && names.is_empty();
         match (&t[i], t.get(i + 1)) {
             (Tok::Word(f), Some(Tok::Missing(SYSTEM))) => {
+                loose |= names.is_empty();
                 for n in names.drain(..) {
                     each(n, Pair::Value(f));
                 }
@@ -3433,12 +3430,14 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
             // `COMMA8.2`: a format with decimals, not a name `COMMA8` and a
             // format `.2`. It may be the setup's own: `yn8.2`.
             (Tok::Word(f), Some(Tok::Num(d))) if d.starts_with('.') && st.spans[i].end == st.spans[i + 1].start => {
+                loose |= names.is_empty();
                 for n in names.drain(..) {
                     each(n, Pair::Decimal(f));
                 }
                 i += 2;
             }
             (Tok::Sym(s), Some(Tok::Word(_))) if s == "$" => {
+                loose |= names.is_empty();
                 for n in names.drain(..) {
                     each(n, Pair::Text);
                 }
@@ -3446,12 +3445,14 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
             }
             // A character format such as `$1.` or `$20.`.
             (Tok::Sym(s), Some(Tok::Num(_))) if s == "$" => {
+                loose |= names.is_empty();
                 for n in names.drain(..) {
                     each(n, Pair::Text);
                 }
                 i += 2 + t.get(i + 2).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
             (Tok::Num(w), _) => {
+                loose |= names.is_empty();
                 // A SAS format such as 8.2 or 5.
                 let decimals = w.split_once('.').is_some_and(|(_, d)| d.starts_with(|c: char| c.is_ascii_digit()));
                 for n in names.drain(..) {
