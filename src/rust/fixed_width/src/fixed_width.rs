@@ -769,6 +769,16 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
                 line += (b[i] == b'\n') as usize;
                 i += 1;
             }
+            // SAS runs macro statements inside a `*` comment, so one may
+            // start a macro definition, which parse_setup rejects. Only
+            // for code: `long_names` is false only when the setup is
+            // read as code, not when a comment's text is classified.
+            if !long_names && close.is_none() && opens_macro(&b[first.0..i]) {
+                return Err(Error::invalid(format!(
+                    "setup {}: %MACRO: macro definitions are not supported",
+                    Loc { file, line: first.1 }
+                )));
+            }
             if commented_recodes && close.is_none() && i < b.len() {
                 push_comment(&mut out, comment_unit(src, first.0 + 1, i, file, first.1)?)?;
             }
@@ -812,6 +822,15 @@ fn statements(src: &str, file: Option<usize>, commented_formats: bool, commented
         out.push(Item::Statement(Statement { loc: Loc { file, line: start_line }, toks, spans, comment: None }));
     }
     Ok(out)
+}
+
+/// Whether `text` holds `%MACRO` (`%` and the word MACRO, in any case,
+/// perhaps with blanks between).
+fn opens_macro(text: &[u8]) -> bool {
+    text.iter().enumerate().filter(|(_, &c)| c == b'%').any(|(i, _)| {
+        let rest = text[i + 1..].trim_ascii_start();
+        rest.len() >= 5 && rest[..5].eq_ignore_ascii_case(b"MACRO") && !rest.get(5).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+    })
 }
 
 /// Keep a comment that may hold recodes: one with no statements in it
@@ -1335,14 +1354,37 @@ fn parse_setup(
             Tok::Word(w) if !st.toks.get(1).is_some_and(|t| t.is_sym("=")) => w.to_ascii_uppercase(),
             _ => String::new(),
         };
+        // A macro definition's statements run only where it is called,
+        // and where it ends depends on macro comments and quoting that
+        // the reader does not follow: it is not read.
+        // Even in a `%* ...;` macro comment: where one ends depends on
+        // block comments and quotes the reader does not follow.
+        if st.toks.windows(2).any(|w| w[0].is_sym("%") && w[1].is_word("MACRO")) {
+            return Err(st.error("%MACRO: macro definitions are not supported"));
+        }
         let was_after_delete = std::mem::take(&mut after_delete);
         match head.as_str() {
-            "LIBNAME" | "OPTIONS" | "TITLE" | "FILENAME" => continue,
+            // FILENAME's record options would apply to an INFILE naming
+            // its fileref; only INFILE's are read.
+            "FILENAME" => {
+                // The first word after FILENAME is the fileref.
+                let option = |w: &[Tok]| (w[0].is_word("RECFM") || w[0].is_word("LRECL")) && w[1].is_sym("=");
+                if st.toks.get(2..).is_some_and(|t| t.windows(2).any(option)) {
+                    let message = format!("{}: FILENAME's RECFM and LRECL are ignored; records are read as INFILE gives them", st.loc);
+                    warn(warnings, WarningKind::SkippedStatement, message);
+                }
+                continue;
+            }
+            "LIBNAME" | "OPTIONS" | "TITLE" => continue,
             // A number's LENGTH sets only how many bytes SAS stores it in.
             // A string's (`LENGTH s $ 5`) can cut what INPUT reads, so it
             // is skipped with a warning below.
             "LENGTH" if !st.toks.iter().any(|t| t.is_sym("$")) => continue,
             "RUN" | "QUIT" => {
+                // The step's statements are read all the same.
+                if st.toks.get(1).is_some_and(|t| t.is_word("CANCEL")) {
+                    warn(warnings, WarningKind::SkippedStatement, format!("{}: RUN CANCEL is read as RUN; the step is not cancelled", st.loc));
+                }
                 in_format = false;
                 in_other_proc = false;
                 continue;
@@ -1391,6 +1433,10 @@ fn parse_setup(
             continue;
         }
         match head.as_str() {
+            // The lines after it are data, not statements.
+            "DATALINES" | "DATALINES4" | "CARDS" | "CARDS4" | "LINES" | "LINES4" if in_data => {
+                return Err(st.error(&format!("{head}: the setup holds inline data, which is not read; the reader reads a data file through its setup")));
+            }
             "INFILE" => parse_infile(st, &mut layout, saw_input, warnings)?,
             "INPUT" => {
                 if step_input && !held {
@@ -1451,7 +1497,14 @@ fn parse_setup(
         }
     }
     // The last FORMAT to name a variable decides its labels, as in SAS.
-    for (loc, name, mut fmt) in formats {
+    // Read from the last, a variable takes the first it meets, and each
+    // list's variables are walked once: walking them for every
+    // `FORMAT _ALL_;` took time quadratic in the setup's size.
+    let mut decided = vec![false; layout.vars.len()];
+    // Whether `_ALL_`, `_NUMERIC_` and `_CHARACTER_` were met.
+    let mut lists = [false; 3];
+    let mut unknown = Vec::new();
+    for (loc, name, mut fmt) in formats.into_iter().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
@@ -1461,17 +1514,27 @@ fn parse_setup(
         // `FORMAT _ALL_;` takes every variable's labels away.
         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().position(|l| name.eq_ignore_ascii_case(l));
         if let Some(which) = list {
-            for v in layout.vars.iter_mut().filter(|v| which == 0 || v.is_str == (which == 2)) {
-                v.format = fmt.clone();
+            if lists[0] || lists[which] {
+                continue;
+            }
+            lists[which] = true;
+            for (v, d) in layout.vars.iter_mut().zip(&mut decided) {
+                if !*d && (which == 0 || v.is_str == (which == 2)) {
+                    (v.format, *d) = (fmt.clone(), true);
+                }
             }
             continue;
         }
         match layout.find(&name) {
-            Some(k) => layout.vars[k].format = fmt,
+            Some(k) if decided[k] => {}
+            Some(k) => (layout.vars[k].format, decided[k]) = (fmt, true),
             // A name that loses a format it never had loses nothing.
             None if fmt.is_none() => {}
-            None => warn(warnings, WarningKind::UnknownName, format!("{loc}: FORMAT names {name}, which INPUT does not define")),
+            None => unknown.push(format!("{loc}: FORMAT names {name}, which INPUT does not define")),
         }
+    }
+    for message in unknown.into_iter().rev() {
+        warn(warnings, WarningKind::UnknownName, message);
     }
     nul_in_labels(&layout, warnings);
     admit_commented(&mut layout)?;
@@ -1686,8 +1749,10 @@ fn commented_rule(st: &Statement, layout: &Layout) -> std::result::Result<Assign
 
 /// Settle the commented recodes after the setup is parsed. The live
 /// statements are checked first, and fail as without them. A code a live
-/// recode of the same variable names, or an earlier commented one, is
-/// dropped from a commented recode, which goes if no code is left. Then
+/// recode of the same variable names is dropped from a commented recode,
+/// which goes if no code is left; codes an earlier commented one names go
+/// in [`narrow_commented`], once `recodes = "tagged"` has kept the
+/// commented recodes whose letters suffice. Then
 /// each is kept only if the data-step order is still one the reader runs
 /// with it, and skipped with a warning otherwise: a commented recode never
 /// makes a setup fail.
@@ -1711,26 +1776,13 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
             order.pass(a);
             continue;
         }
-        let mut codes = Vec::new();
-        // The codes this rule claims once the order check accepts it: none
-        // for a rule that is not a recode (`recode_codes` may have filled
-        // `codes` part way before saying so).
-        let mut claim = Vec::new();
-        if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
-            let fresh: Vec<f64> = codes.iter().copied().filter(|&x| !named[a.target].contains(&code_key(x))).collect();
-            if fresh.is_empty() {
-                continue;
-            }
-            if fresh.len() < codes.len() {
-                a.cond = Cond::or(fresh.iter().map(|&x| Cond::Cmp { var: a.target, op: Op::Eq, value: Const::Num(x) }).collect());
-            }
-            claim = fresh;
+        if !narrow(a, &named) {
+            continue;
         }
         let a = &layout.assigns[i];
         if order.admits(layout, i, a) {
             keep[i] = true;
             order.pass(a);
-            named[a.target].extend(claim.iter().map(|&x| code_key(x)));
         } else {
             let message = format!(
                 "skipped commented {} (with it, the data-step order is one the reader does not run)",
@@ -1741,6 +1793,41 @@ fn admit_commented(layout: &mut Layout) -> Result<()> {
     }
     layout.retain_assigns(&keep);
     Ok(())
+}
+
+/// Drop from the recode `a` the codes `named` holds for its variable:
+/// false if none is left. A statement that is not a recode is left as it
+/// is.
+fn narrow(a: &mut Assign, named: &[HashSet<u64>]) -> bool {
+    let mut codes = Vec::new();
+    // `recode_codes` may fill `codes` part way before saying it is not one.
+    if !(matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes)) {
+        return true;
+    }
+    let fresh: Vec<f64> = codes.iter().copied().filter(|&x| !named[a.target].contains(&code_key(x))).collect();
+    if fresh.len() < codes.len() && !fresh.is_empty() {
+        a.cond = Cond::or(fresh.iter().map(|&x| Cond::Cmp { var: a.target, op: Op::Eq, value: Const::Num(x) }).collect());
+    }
+    !fresh.is_empty()
+}
+
+/// Drop from each commented recode the codes an earlier one names, and
+/// the recode if none is left: the earlier one sets them first. Done once
+/// the commented recodes are settled, so that one skipped for want of
+/// letters claims none.
+fn narrow_commented(layout: &mut Layout) {
+    let mut named: Vec<HashSet<u64>> = vec![HashSet::new(); layout.vars.len()];
+    let mut keep = vec![true; layout.assigns.len()];
+    for (i, a) in layout.assigns.iter_mut().enumerate().filter(|(_, a)| a.comment.is_some()) {
+        keep[i] = narrow(a, &named);
+        let mut codes = Vec::new();
+        if keep[i] && matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
+            named[a.target].extend(codes.iter().map(|&x| code_key(x)));
+        }
+    }
+    if keep.iter().any(|&k| !k) {
+        layout.retain_assigns(&keep);
+    }
 }
 
 /// `VALUE name key = 'text' ...`. `src` is the text of the statement's
@@ -1828,8 +1915,20 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
 fn integer_key(n: &str, negative: bool) -> Option<ValueLabel> {
     let v: f64 = n.parse().ok()?;
     let v = if negative { -v } else { v };
-    (v.fract() == 0.0 && (-2_147_483_647.0..=2_147_483_620.0).contains(&v))
+    (whole_as_written(n) && v.fract() == 0.0 && (-2_147_483_647.0..=2_147_483_620.0).contains(&v))
         .then(|| ValueLabel { value: v, missing: NOT_MISSING, text: String::new() })
+}
+
+/// Whether the number token `n` (`digits[.digits][e[+-]digits]`) is a
+/// whole number as written: `0.99999999999999999` is not, though it
+/// parses to 1.
+fn whole_as_written(n: &str) -> bool {
+    let (mantissa, exp) = n.split_once(['e', 'E']).unwrap_or((n, "0"));
+    let Ok(exp) = exp.parse::<i64>() else { return false };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    // The digits from this place on are after the decimal point.
+    let point = (int.len() as i64).saturating_add(exp).max(0);
+    int.bytes().chain(frac.bytes()).skip(usize::try_from(point).unwrap_or(usize::MAX)).all(|d| d == b'0')
 }
 
 fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings: &mut Vec<FixedWidthWarning>) -> Result<()> {
@@ -1843,9 +1942,18 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         if let Some(opt) = changes.iter().find(|o| i > 1 && t[i].is_word(o)) {
             warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's {opt} is ignored; every record is read, by column", st.loc));
         }
+        let option = |o: &str| i > 1 && t[i].is_word(o) && t.get(i + 1).is_some_and(|x| x.is_sym("="));
+        if let Some(opt) = ["LINESIZE", "LS"].into_iter().find(|o| option(o)) {
+            warn(warnings, WarningKind::SkippedStatement, format!("{}: INFILE's {opt} is ignored; every byte of a record is read", st.loc));
+        }
+        if option("ENCODING") {
+            let message = format!("{}: INFILE's ENCODING is ignored; the data is read as UTF-8 if it is valid UTF-8, and as Windows-1252 if not", st.loc);
+            warn(warnings, WarningKind::SkippedStatement, message);
+        }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             match t.get(i + 2) {
-                Some(Tok::Num(n)) => {
+                // `LRECL=1oops` lexes as 1 and a word.
+                Some(Tok::Num(n)) if !t.get(i + 3).is_some_and(|x| matches!(x, Tok::Word(_)) && st.spans[i + 3].start == st.spans[i + 2].end) => {
                     let l: usize = n.parse().map_err(|_| st.error("LRECL is not a whole number"))?;
                     // Records of no bytes would read every field as blank.
                     if l == 0 {
@@ -2737,11 +2845,27 @@ impl Program {
             let fits = commented && (0..n).all(|k| order[k].len() <= letters_free(&written[k]));
             let mut keep: Vec<bool> = vec![true; layout.assigns.len()];
             if fits {
-                for (i, a) in layout.assigns.iter().enumerate().filter(|(_, a)| a.comment.is_some()) {
+                // Per variable, the codes the commented recodes kept so far
+                // name: a later one loses them, and with them any letter
+                // it would reserve, only once that earlier one is kept.
+                let mut named: Vec<HashSet<u64>> = vec![HashSet::new(); n];
+                for i in 0..layout.assigns.len() {
+                    if layout.assigns[i].comment.is_none() {
+                        continue;
+                    }
+                    if !narrow(&mut layout.assigns[i], &named) {
+                        keep[i] = false;
+                        continue;
+                    }
+                    let a = &layout.assigns[i];
                     let (mut w, mut o) = (written[a.target].clone(), order[a.target].clone());
                     add(a, &mut w, &mut o);
                     if o.len() <= letters_free(&w) {
                         (written[a.target], order[a.target]) = (w, o);
+                        let mut codes = Vec::new();
+                        if matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
+                            named[a.target].extend(codes.iter().map(|&x| code_key(x)));
+                        }
                     } else {
                         keep[i] = false;
                         let message = format!(
@@ -2771,6 +2895,9 @@ impl Program {
                     letters[k].push((code, letter));
                 }
             }
+        }
+        if layout.assigns.iter().any(|a| a.comment.is_some()) {
+            narrow_commented(&mut layout);
         }
         for a in &layout.assigns {
             let mut codes = Vec::new();

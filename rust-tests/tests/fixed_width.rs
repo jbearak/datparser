@@ -1527,6 +1527,17 @@ fn many_names_labels_and_values_read_in_linear_time() {
     let parsed = FixedWidthSetup::parse(&[setup.as_bytes()], false).unwrap();
     let (fw, _) = FixedWidth::read(parsed, b"9\n"[..].into(), Recodes::Tagged, Some(&[0])).unwrap();
     assert_eq!(fw.value_labels(0).unwrap().labels.len(), 100_001);
+    // Each `FORMAT _ALL_;` walked every variable: 50,000 variables and
+    // as many of them took time quadratic in the setup's size.
+    let n = 50_000;
+    let names: Vec<String> = (1..=n).map(|i| format!("V{i}")).collect();
+    let setup = format!(
+        "PROC FORMAT; VALUE f 1='a'; DATA; INPUT {}; FORMAT V7 f.; {} FORMAT V9 f.;",
+        names.iter().map(|v| format!("{v} 1")).collect::<Vec<_>>().join(" "),
+        "FORMAT _ALL_; FORMAT _NUMERIC_; FORMAT _CHARACTER_ f.; ".repeat(n)
+    );
+    let g = read(&setup, "1\n", Recodes::Setup);
+    assert_eq!((g.set_of[g.k("V7")].as_str(), g.set_of[g.k("V9")].as_str()), ("", "f"));
 }
 
 #[test]
@@ -1945,4 +1956,106 @@ fn a_value_key_may_have_a_plus_sign() {
     let g = read("PROC FORMAT; VALUE f +1='Yes'; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
     assert_eq!(g.value_labels("X"), [("1".into(), "Yes".into())]);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn filename_record_options_are_said_to_be_ignored() {
+    // FILENAME was skipped without a word, so its RECFM=F LRECL=1 went
+    // and one line of two values read as one record.
+    let g = read("FILENAME src 'x.dat' RECFM=F LRECL=1; DATA; INFILE src; INPUT X 1;", "12", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("FILENAME's RECFM and LRECL are ignored")), "{:?}", g.warnings);
+    // A FILENAME that only names the file says nothing.
+    let g = read("FILENAME src 'x.dat'; FILENAME RECFM 'y.dat'; DATA; INFILE src; INPUT X 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn run_cancel_is_said_to_be_read_as_run() {
+    let g = read("DATA; INPUT X 1; IF X=1 THEN X=9; RUN CANCEL;", "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("RUN CANCEL")), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_macro_definition_is_an_error() {
+    // The statements between %MACRO and %MEND were read as the step's,
+    // and where a definition ends depends on macro comments and quoting.
+    for setup in [
+        "DATA; INPUT X 1;\n%macro unused;\nIF X=1 THEN X=9;\n%mend;",
+        "DATA; INPUT X 1; %macro m; * comment %mend m; IF X=1 THEN X=8;",
+        "DATA; INPUT X 1; %macro m; %* Example: %mend; IF X=1 THEN X=9; %mend m;",
+        "DATA; INPUT X 1; X = 1 %MACRO m;",
+        // SAS runs macro statements inside a `*` comment.
+        "DATA; INPUT X 1; * begin %macro m; IF X=1 THEN X=9; %mend m; ; RUN;",
+        "DATA; INPUT X 1; * begin % Macro m; IF X=1 THEN X=9; %mend m; ; RUN;",
+        // A macro comment's end may hide in a block comment.
+        "DATA; INPUT X 1; %* Block comments start with /*; /* separator */ %macro m; IF X=1 THEN X=9; %mend; RUN;",
+        "DATA; INPUT X 1; % * %macro m; IF X=1 THEN X=9; %mend; RUN;",
+    ] {
+        let e = err(setup, "1\n");
+        assert!(e.contains("macro definitions are not supported"), "{e}");
+    }
+    // One in a block comment is no definition.
+    for setup in ["DATA; INPUT X 1; /* * %macro m; */", "DATA; INPUT X 1; * %macros;"] {
+        assert_eq!(read(setup, "1\n", Recodes::Setup).nums("X"), [Ok(1.0)], "{setup}");
+    }
+    // A macro call alone is skipped with a warning, as before.
+    let g = read("DATA; INPUT X 1; %unused;", "1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("skipped line 1: % unused;")), "{:?}", g.warnings);
+}
+
+#[test]
+fn inline_data_is_an_error() {
+    // The data lines were read as the step's statements.
+    for kw in ["DATALINES", "DATALINES4", "CARDS", "CARDS4", "LINES", "LINES4"] {
+        let e = err(&format!("DATA; INPUT X 1;\n{kw};\nIF X=1 THEN X=9;\n;;;;"), "1\n");
+        assert!(e.contains("inline data"), "{e}");
+    }
+}
+
+#[test]
+fn infile_linesize_and_encoding_are_said_to_be_ignored() {
+    for opt in ["LINESIZE=1", "LS=1", "ENCODING='WLATIN1'"] {
+        let g = read(&format!("DATA; INFILE f {opt} TRUNCOVER; INPUT X 1 Y 2;"), "12\n", Recodes::Setup);
+        assert_eq!(g.nums("Y"), [Ok(2.0)]);
+        let name = opt.split('=').next().unwrap();
+        assert!(g.warnings.iter().any(|w| w.1.contains(&format!("INFILE's {name} is ignored"))), "{opt}: {:?}", g.warnings);
+    }
+    // TRUNCOVER alone changes nothing that column input reads.
+    let g = read("DATA; INFILE f TRUNCOVER MISSOVER PAD; INPUT X 1;", "1\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_commented_recode_skipped_for_letters_leaves_later_codes_to_others() {
+    // The first rule claimed code 1, then went for want of letters; the
+    // second, which fits, had already lost its only code to it.
+    let codes: Vec<String> = (1..=27).map(|i| i.to_string()).collect();
+    let setup = format!("DATA; INPUT X 1;\n/* IF X IN ({}) THEN X=.; */\n/* IF X=1 THEN X=.A; */", codes.join(","));
+    let g = read_commented(&setup, "1\n", Recodes::Tagged);
+    assert_eq!(g.nums("X"), [Err(A)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("needs more of the letters")), "{:?}", g.warnings);
+    // When the first is kept, it still takes code 1 first.
+    let g = read_commented("DATA; INPUT X 1;\n/* IF X IN (1,2) THEN X=.; */\n/* IF X=1 THEN X=.A; */", "1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Err(M)]);
+}
+
+#[test]
+fn a_value_key_is_whole_only_as_written() {
+    // 0.99999999999999999 rounds to 1 as a double, and labelled 1.
+    let g = read("PROC FORMAT; VALUE f 0.99999999999999999='fraction' 2='two'; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert_eq!(g.value_labels("X"), [("2".into(), "two".into())]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("skipped the label of 0.99999999999999999")), "{:?}", g.warnings);
+    let g = read("PROC FORMAT; VALUE f 1.0='a' 2.='b' 1e2='c' 10e-1='d' 0.3e1='e' 1.50e1='f'; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    let keys: Vec<String> = g.value_labels("X").into_iter().map(|l| l.0).collect();
+    assert_eq!(keys, ["1", "100", "15", "2", "3"]);
+}
+
+#[test]
+fn lrecl_must_be_a_whole_number_to_its_end() {
+    let e = err("DATA; INFILE f LRECL=1oops RECFM=F; INPUT X 1;", "12");
+    assert!(e.contains("LRECL is not a whole number"), "{e}");
+    let e = err("DATA; INFILE f LRECL=1.5; INPUT X 1;", "12");
+    assert!(e.contains("LRECL is not a whole number"), "{e}");
 }

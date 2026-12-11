@@ -10,15 +10,15 @@
 #' \describe{
 #' \item{`DATA`}{Starts the data step. `INPUT`, `IF` and assignments count only inside one. The step lasts until the next `PROC` or `DATA`; `RUN` does not end it, and neither does a commented `PROC FORMAT` step read as code. Every DATA step is read into one data set: a `DATA` statement after an `INPUT` gets a warning, as SAS would make a second data set. Data set options, such as `DATA x(KEEP=A);`, are ignored with a warning.}
 #' \item{`INPUT name [$] start[-end] ...`}{Defines each variable and its columns, counted in bytes from 1. `$` makes a string. Columns may overlap: one variable's columns may lie inside another's, as a recode over its parts does, but two ranges that run into each other, such as 1-4 and 4-7, get a warning. A trailing `@` is allowed. Every `INPUT` reads the same record: one that follows an `INPUT` without a trailing `@`, where SAS would read the next record, gets a warning. A name read twice keeps its first position and the last columns given, with a warning.}
-#' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF, or CR in a file with no LF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD`, which would change the records or fields read, are ignored with a warning: every record is read, by column.}
+#' \item{`INFILE ... LRECL=n RECFM=F`}{`RECFM=F` or `RECFM=FB` with `LRECL=n`: the file is records of `n` bytes with no line breaks. With any other `RECFM`, or none, records are lines (LF or CRLF, or CR in a file with no LF) and `LRECL=n` cuts each line at `n` bytes. The file name and other options are ignored; the data come from `file`. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD`, which would change the records or fields read, are ignored with a warning: every record is read, by column. So are `LINESIZE` (or `LS`), as every byte of a record is read, and `ENCODING`, as the data are read as described below.}
 #' \item{`IF cond THEN DELETE;`}{Drops the records `cond` holds for, before `skip` and `n_max` count. May be followed by `ELSE INPUT ...;`, which defines more variables, as in `INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;`.}
 #' \item{`IF cond THEN X = value;`}{Sets `X` to a number, a quoted string, `.` or `.A` to `.Z` where `cond` holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which `recodes` controls ([datparser_missing]); every other one runs under every `recodes` mode, if the order rules below allow it.}
 #' \item{`X = INPUT(S, w.);`}{Makes a numeric variable `X` from the first `w` bytes of the string variable `S`.}
 #' \item{`LABEL X = 'text' ...;`}{Sets variable labels. The `=` may be left out.}
-#' \item{`PROC FORMAT; VALUE name code = 'text' ...;`}{Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for `.A` to `.Z`. Options in parentheses after the name, such as `(MULTILABEL)`, are ignored.}
+#' \item{`PROC FORMAT; VALUE name code = 'text' ...;`}{Defines value labels for whole numbers as written (`1.0` and `1e2` are; `0.99999999999999999`, though a double rounds it to 1, is not) from -2,147,483,647 to 2,147,483,620 and for `.A` to `.Z`. Options in parentheses after the name, such as `(MULTILABEL)`, are ignored.}
 #' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away. `_ALL_`, `_NUMERIC_` and `_CHARACTER_` stand for every variable, every numeric one and every string one, so `FORMAT _ALL_;` takes every variable's labels away.}
-#' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step.}
-#' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning.}
+#' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step. `RUN CANCEL;` is read as `RUN;`, with a warning: the step is still read.}
+#' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning; a `FILENAME` with `RECFM` or `LRECL` gets a warning, as records are read as `INFILE` gives them.}
 #' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
 #' }
 #'
@@ -82,6 +82,10 @@
 #' - has `RECFM=F` or `FB` without `LRECL`, an `LRECL` that is not a
 #'   positive whole number, or a data file whose size is not a whole
 #'   number of `RECFM=F` records;
+#' - has inline data (`DATALINES`, `CARDS`, `LINES` or their `4` forms)
+#'   in the DATA step, whose lines are data, not statements;
+#' - has a macro definition (`%MACRO`), whose statements SAS runs only
+#'   where the macro is called;
 #' - has a second `INFILE` whose records differ from the first's:
 #'   fixed-length (`RECFM=F` or `FB`) rather than lines, or another
 #'   `LRECL` (one data file is read, with one record layout);
@@ -315,7 +319,8 @@ NULL
 #' - no record kept;
 #' - a variable or value label holding a NUL byte, which R's strings end
 #'   at;
-#' - `DATA` data set options and `INFILE` options that are ignored, and
+#' - `DATA` data set options, `INFILE` options and `FILENAME` record
+#'   options that are ignored, `RUN CANCEL`, and
 #'   an `INPUT` that SAS would read from the next record.
 #'
 #' The messages about the data (fields that are not numbers, hold a NUL

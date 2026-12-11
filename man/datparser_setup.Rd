@@ -16,15 +16,15 @@ says otherwise) and what makes it stop with an error.
 \describe{
 \item{\code{DATA}}{Starts the data step. \code{INPUT}, \code{IF} and assignments count only inside one. The step lasts until the next \code{PROC} or \code{DATA}; \code{RUN} does not end it, and neither does a commented \verb{PROC FORMAT} step read as code. Every DATA step is read into one data set: a \code{DATA} statement after an \code{INPUT} gets a warning, as SAS would make a second data set. Data set options, such as \verb{DATA x(KEEP=A);}, are ignored with a warning.}
 \item{\verb{INPUT name [$] start[-end] ...}}{Defines each variable and its columns, counted in bytes from 1. \code{$} makes a string. Columns may overlap: one variable's columns may lie inside another's, as a recode over its parts does, but two ranges that run into each other, such as 1-4 and 4-7, get a warning. A trailing \code{@} is allowed. Every \code{INPUT} reads the same record: one that follows an \code{INPUT} without a trailing \code{@}, where SAS would read the next record, gets a warning. A name read twice keeps its first position and the last columns given, with a warning.}
-\item{\verb{INFILE ... LRECL=n RECFM=F}}{\code{RECFM=F} or \code{RECFM=FB} with \code{LRECL=n}: the file is records of \code{n} bytes with no line breaks. With any other \code{RECFM}, or none, records are lines (LF or CRLF, or CR in a file with no LF) and \code{LRECL=n} cuts each line at \code{n} bytes. The file name and other options are ignored; the data come from \code{file}. \code{FIRSTOBS}, \code{OBS}, \code{DLM}, \code{DLMSTR}, \code{DELIMITER} and \code{DSD}, which would change the records or fields read, are ignored with a warning: every record is read, by column.}
+\item{\verb{INFILE ... LRECL=n RECFM=F}}{\code{RECFM=F} or \code{RECFM=FB} with \code{LRECL=n}: the file is records of \code{n} bytes with no line breaks. With any other \code{RECFM}, or none, records are lines (LF or CRLF, or CR in a file with no LF) and \code{LRECL=n} cuts each line at \code{n} bytes. The file name and other options are ignored; the data come from \code{file}. \code{FIRSTOBS}, \code{OBS}, \code{DLM}, \code{DLMSTR}, \code{DELIMITER} and \code{DSD}, which would change the records or fields read, are ignored with a warning: every record is read, by column. So are \code{LINESIZE} (or \code{LS}), as every byte of a record is read, and \code{ENCODING}, as the data are read as described below.}
 \item{\verb{IF cond THEN DELETE;}}{Drops the records \code{cond} holds for, before \code{skip} and \code{n_max} count. May be followed by \verb{ELSE INPUT ...;}, which defines more variables, as in \verb{INPUT rec_type 1 @; IF rec_type < 5 THEN DELETE; ELSE INPUT ...;}.}
 \item{\verb{IF cond THEN X = value;}}{Sets \code{X} to a number, a quoted string, \code{.} or \code{.A} to \code{.Z} where \code{cond} holds. One that sets a variable to missing when it equals one of a few numbers is a missing-value recode, which \code{recodes} controls (\link{datparser_missing}); every other one runs under every \code{recodes} mode, if the order rules below allow it.}
 \item{\code{X = INPUT(S, w.);}}{Makes a numeric variable \code{X} from the first \code{w} bytes of the string variable \code{S}.}
 \item{\verb{LABEL X = 'text' ...;}}{Sets variable labels. The \code{=} may be left out.}
-\item{\verb{PROC FORMAT; VALUE name code = 'text' ...;}}{Defines value labels for whole numbers from -2,147,483,647 to 2,147,483,620 and for \code{.A} to \code{.Z}. Options in parentheses after the name, such as \code{(MULTILABEL)}, are ignored.}
+\item{\verb{PROC FORMAT; VALUE name code = 'text' ...;}}{Defines value labels for whole numbers as written (\code{1.0} and \code{1e2} are; \code{0.99999999999999999}, though a double rounds it to 1, is not) from -2,147,483,647 to 2,147,483,620 and for \code{.A} to \code{.Z}. Options in parentheses after the name, such as \code{(MULTILABEL)}, are ignored.}
 \item{\verb{FORMAT X Y name. ...;}}{Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. A width after the name, as in \code{name8.}, is allowed. SAS formats such as \code{8.2} and \verb{$20.}, and formats no \code{VALUE} defines, add no labels. The last \code{FORMAT} to name a variable decides, as in SAS: a later SAS format, or the name with no format (\verb{FORMAT X;}), takes the labels away. \verb{_ALL_}, \verb{_NUMERIC_} and \verb{_CHARACTER_} stand for every variable, every numeric one and every string one, so \verb{FORMAT _ALL_;} takes every variable's labels away.}
-\item{\code{RUN}, \code{QUIT}}{End a \code{PROC} step, without a warning. They do not end the data step.}
-\item{\code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME}}{Ignored, without a warning.}
+\item{\code{RUN}, \code{QUIT}}{End a \code{PROC} step, without a warning. They do not end the data step. \verb{RUN CANCEL;} is read as \code{RUN;}, with a warning: the step is still read.}
+\item{\code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME}}{Ignored, without a warning; a \code{FILENAME} with \code{RECFM} or \code{LRECL} gets a warning, as records are read as \code{INFILE} gives them.}
 \item{\verb{LENGTH X 8;}}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning.}
 }
 
@@ -95,6 +95,10 @@ controls (\verb{@10 X 2.}), informats (\verb{X 8.2}) or list input (\verb{X $});
 \item has \code{RECFM=F} or \code{FB} without \code{LRECL}, an \code{LRECL} that is not a
 positive whole number, or a data file whose size is not a whole
 number of \code{RECFM=F} records;
+\item has inline data (\code{DATALINES}, \code{CARDS}, \code{LINES} or their \code{4} forms)
+in the DATA step, whose lines are data, not statements;
+\item has a macro definition (\verb{\%MACRO}), whose statements SAS runs only
+where the macro is called;
 \item has a second \code{INFILE} whose records differ from the first's:
 fixed-length (\code{RECFM=F} or \code{FB}) rather than lines, or another
 \code{LRECL} (one data file is read, with one record layout);
