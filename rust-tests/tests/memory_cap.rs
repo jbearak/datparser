@@ -221,11 +221,14 @@ fn an_infile_name_too_large_for_memory_is_an_error() {
     // The quoted name was copied with its quotes, which did not fit.
     let n = 8 << 20;
     let name = "a".repeat(n);
-    for setup in [
-        format!("DATA; INFILE '{name}'; INPUT A 1;"),
-        format!("DATA; INFILE 'x.dat'; INPUT A 1 @; INFILE '{name}'; INPUT B 1;"),
+    for (setup, cap) in [
+        (format!("DATA; INFILE '{name}'; INPUT A 1;"), n + 1),
+        (format!("DATA; INFILE 'x.dat'; INPUT A 1 @; INFILE '{name}'; INPUT B 1;"), n + 1),
+        // Each piece of a member's name asks for its room, `.a` too: the
+        // name fits, and growing it for `.a` does not.
+        (format!("DATA; INFILE src('{name}' .a); INPUT A 1;"), n + 6),
     ] {
-        let e = parse_under(n + 1, &[setup.as_bytes()], false).err().expect("an error");
+        let e = parse_under(cap, &[setup.as_bytes()], false).err().expect("an error");
         assert!(e.contains("do not fit in memory"), "{}", &e[..e.len().min(200)]);
     }
 }

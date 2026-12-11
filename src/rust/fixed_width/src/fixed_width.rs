@@ -773,7 +773,9 @@ fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
         Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
         Tok::Str(s) => ("'", s.as_str()),
         Tok::Missing(_) => {
-            out.push_str(&tok.show());
+            let m = tok.show();
+            out.try_reserve(m.len()).map_err(|_| Error::invalid(NO_ROOM))?;
+            out.push_str(&m);
             return Ok(());
         }
     };
