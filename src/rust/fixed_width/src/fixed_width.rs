@@ -1709,10 +1709,13 @@ fn parse_setup(
                 }
                 // `FILENAME f ('a.dat' 'b.dat')`: an INFILE naming `f`
                 // reads both files, one after the other.
-                if let (Some(Tok::Word(fileref)), Some(open)) = (st.toks.get(1), st.toks.get(2)) {
-                    let files = st.toks[3..].iter().take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
-                    if open.is_sym("(") && files > 1 {
+                // A later FILENAME for `f` replaces the list.
+                if let Some(Tok::Word(fileref)) = st.toks.get(1) {
+                    let files = st.toks.iter().skip(3).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
+                    if st.toks.get(2).is_some_and(|x| x.is_sym("(")) && files > 1 {
                         layout.concatenated.insert(fileref.to_ascii_uppercase());
+                    } else {
+                        layout.concatenated.remove(&fileref.to_ascii_uppercase());
                     }
                 }
                 continue;
@@ -2183,14 +2186,15 @@ fn macro_in_quotes(st: &Statement, src: &str, warnings: &mut Vec<FixedWidthWarni
 /// it (`fit_text`): `S = 'A<tab>B'` makes a two-column `S` `A<tab>`.
 fn white_in_text(st: &Statement, assigned: Option<(&[u8], usize)>, warnings: &mut Vec<FixedWidthWarning>) {
     let ends_white = |s: &[u8]| s.iter().rev().take_while(|c| c.is_ascii_whitespace()).any(|&c| c != b' ');
-    // Cut as a file of bytes, and as a UTF-8 file, before a character
-    // that would not fit whole.
+    // Cut as a UTF-8 file, before a character that would not fit whole,
+    // and as a Windows-1252 file, a byte for each character.
     let cut_ends_white = assigned.is_some_and(|(s, w)| {
-        let mut u = w;
+        let mut u = w.min(s.len());
         while u > 0 && s.get(u).is_some_and(|c| c & 0xc0 == 0x80) {
             u -= 1;
         }
-        w < s.len() && (ends_white(&s[..w]) || ends_white(&s[..u]))
+        let chars = std::str::from_utf8(s).map_or(0, |t| t.char_indices().nth(w).map_or(t.len(), |(i, _)| i));
+        ends_white(&s[..u]) || ends_white(&s[..chars])
     });
     if st.toks.iter().any(|t| matches!(t, Tok::Str(s) if ends_white(s.as_bytes()))) || cut_ends_white {
         let message = format!(
@@ -2346,7 +2350,7 @@ fn commented_unit(unit: &Unit, src: &str, layout: &mut Layout) {
             Ok(a) => {
                 // A text it compares warns as the live rule's does.
                 macro_in_quotes(st, src, &mut layout.comment_warnings);
-                white_in_text(st, assigned_text(&a, layout), &mut layout.comment_warnings);
+                white_in_text(st, None, &mut layout.comment_warnings);
                 layout.assigns.push(a);
             }
             Err(why) => {
