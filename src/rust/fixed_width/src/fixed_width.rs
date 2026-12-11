@@ -2134,8 +2134,9 @@ fn parse_setup(
         // comment if none of them is the setup's, or if it names a
         // variable not yet defined: prose such as `X yn8.2 was added in
         // SAS 9.4`. One that also gives `yn.` is read whole, whatever
-        // else it gives: a name not yet defined there warns, as it does
-        // uncommented.
+        // else it gives, with the warnings it gets uncommented: for a name
+        // INPUT never defines, or one named before INPUT defines it in
+        // another order.
         if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
             let (mut setup, mut unknown) = (false, false);
             format_pairs(st, |n, f| {

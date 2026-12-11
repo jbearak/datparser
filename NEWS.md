@@ -23,7 +23,9 @@
   decimals, only those an earlier `VALUE` defines are read: a SAS
   format there, such as `COMMA8.2` or `8.2`, takes no labels away. One
   that also gives a format without decimals is read whole, as
-  uncommented: `/* FORMAT X flag8.2 Y 8.; */` takes `Y`'s labels away.
+  uncommented, when a `VALUE` before it defines `flag` and `INPUT` has
+  defined every name it gives: then `/* FORMAT X flag8.2 Y 8.; */`
+  takes `Y`'s labels away.
   Unless it also gives a format such as `flag.`, either kind stays a
   comment if none of its formats is the setup's, if it names a
   variable not yet defined, by `INPUT` or an assignment before it, or

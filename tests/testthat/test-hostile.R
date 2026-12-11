@@ -554,10 +554,12 @@ test_that("a numeric LENGTH before a string INPUT, and INPUT() widths outside 1 
   expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 7L)
 })
 
-test_that("prose in a commented PROC FORMAT or FORMAT, and a name not yet defined, leave labels alone", {
+test_that("prose in a commented PROC FORMAT or FORMAT leaves labels alone, and one that also gives `flag.` is read", {
   fmt <- "PROC FORMAT; VALUE flag 1='Yes'; RUN;"
   # A comment that also gives `flag.` is read whole, though it names Y
-  # before INPUT does, and whether VALUE comes before it or after.
+  # before INPUT does, and whether VALUE comes before it or after. It is
+  # quiet: INPUT defines Y, in the order the comment names it. A name
+  # INPUT never defines, or another order, warns as uncommented.
   for (setup in list(c(fmt, "DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;"),
                      c("DATA; INPUT X 1 @; /* FORMAT X flag8.2 Y flag.; */ INPUT Y 2;", fmt))) {
     f <- hostile_files(setup, "11")
@@ -609,8 +611,9 @@ test_that("a quoted list of one file is that file, and INFILE (f) has no options
 
 test_that("a commented FORMAT giving `flag.` and a format with decimals is read whole", {
   fmt <- "PROC FORMAT; VALUE flag 1='Yes' 2='No'; RUN;"
-  # A name INPUT never defines warns, and X keeps its labels.
-  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2 W 3; /* FORMAT X flag. W 8.2 GONE flag.; */"), c("123", "213"))
+  # A name INPUT never defines warns, X keeps its labels, and 8.2 takes
+  # W's away.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2 W 3; FORMAT W flag.; /* FORMAT X flag. W 8.2 GONE flag.; */"), c("123", "213"))
   expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "FORMAT names GONE, which INPUT does not define",
                  class = "datparser_fixed_width_warning")
   expect_identical(attr(df$X, "labels"), c(Yes = 1, No = 2))
