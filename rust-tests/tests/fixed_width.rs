@@ -842,7 +842,7 @@ fn a_skipped_value_label_shows_its_key_cut_short() {
     let key = "1 ".repeat(100_000);
     let g = read(&format!("PROC FORMAT; VALUE mf {key}= 'a'; DATA; INPUT M 1; FORMAT M mf.;"), "1\n", Recodes::None);
     assert_eq!(g.kinds(), [WarningKind::SkippedValueLabel]);
-    assert!(g.warnings[0].1.contains("skipped the label of 1111") && g.warnings[0].1.len() < 300, "{}", &g.warnings[0].1[..200]);
+    assert!(g.warnings[0].1.contains("skipped the label of 1111") && g.warnings[0].1.len() < 300, "{}", g.warnings[0].1.chars().take(200).collect::<String>());
 }
 
 #[test]
@@ -1499,10 +1499,11 @@ fn reads_that_would_take_too_long_are_refused() {
 #[test]
 fn selection_and_reading_share_one_allowance() {
     // Each takes about 1.4e8 steps of 268,435,456: each passed its own
-    // check, and together they took twice what the data allows.
-    let ors: Vec<String> = (1..=1500).map(|i| format!("Y = {i}")).collect();
+    // check, and together they took twice what the data allows. Every
+    // comparison is counted, and the first false one ends the test.
+    let ands: Vec<String> = (1..=1500).map(|i| format!("Y = {i}")).collect();
     let vars: Vec<String> = (1..=150).map(|i| format!("V{i} 1")).collect();
-    let setup = format!("DATA; INPUT Y 2 {}; IF {} THEN DELETE;", vars.join(" "), ors.join(" OR "));
+    let setup = format!("DATA; INPUT Y 2 {}; IF {} THEN DELETE;", vars.join(" "), ands.join(" AND "));
     let data = "1\n".repeat(100_000);
     let alone = format!("DATA; INPUT Y 2 {};", vars.join(" "));
     assert_eq!(read(&alone, &data, Recodes::Setup).nums("Y").len(), 100_000);

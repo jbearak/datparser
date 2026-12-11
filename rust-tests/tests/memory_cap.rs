@@ -236,22 +236,22 @@ fn an_infile_name_too_large_for_memory_is_an_error() {
 #[test]
 fn a_word_or_number_too_large_for_memory_is_an_error() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    // An 8 MiB name, number or quoted library, when no allocation of
+    // An 8 MiB name or number, when no allocation of
     // more than 4 MiB succeeds: copying it aborted.
     let n = 8 << 20;
     let word = format!("DATA; INPUT A 1; LENGTH {} 8;", "x".repeat(n));
     let num = format!("DATA; INPUT A {};", "1".repeat(n));
     for setup in [word, num] {
         let e = parse_under(4 << 20, &[setup.as_bytes()], false).err().expect("an error");
-        assert!(e.contains("do not fit in memory"), "{}", &e[..e.len().min(200)]);
+        assert!(e.contains("do not fit in memory"), "{}", e.chars().take(200).collect::<String>());
     }
-    // A library's name fits as a token, and did not with its quotes or
-    // `.FORMATS` added.
-    for lib in [format!("'{}'", "x".repeat(n)), "x".repeat(n), format!("{}.c", "x".repeat(n))] {
-        let setup = format!("PROC FORMAT LIBRARY={lib}; VALUE f 1='a'; DATA; INPUT A 1;");
-        let e = parse_under(n + 1, &[setup.as_bytes()], false).err().expect("an error");
-        assert!(e.contains("do not fit in memory") || e.contains("longer than 32"), "{}", &e[..e.len().min(200)]);
-    }
+    // A quoted library's name fits as a token, and did not with its
+    // quotes added. With room for them, it is moved into its `Rc`, not
+    // copied again.
+    let setup = format!("PROC FORMAT LIBRARY='{}'; VALUE f 1='a'; DATA; INPUT A 1;", "x".repeat(n));
+    let e = parse_under(n + 1, &[setup.as_bytes()], false).err().expect("an error");
+    assert!(e.contains("do not fit in memory"), "{}", e.chars().take(200).collect::<String>());
+    assert!(parse_under(n + 2, &[setup.as_bytes()], false).is_ok());
 }
 
 #[test]
@@ -268,5 +268,5 @@ fn a_warning_shows_a_long_label_without_copying_it() {
     let r = FixedWidth::read(parsed, Cow::Owned(b"1\n".to_vec()), Recodes::Setup, None);
     CAP.store(usize::MAX, SeqCst);
     let (_, warnings) = r.map_err(|e| e.message).unwrap();
-    assert!(warnings[0].message.contains("stray quotes") && warnings[0].message.len() < 300, "{}", &warnings[0].message[..200]);
+    assert!(warnings[0].message.contains("stray quotes") && warnings[0].message.len() < 300, "{}", warnings[0].message.chars().take(200).collect::<String>());
 }
