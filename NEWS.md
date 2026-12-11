@@ -2,6 +2,31 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A text assigned to a string is cut to the string's columns, as SAS
+  cuts it: after `INPUT S $ 1; IF S = 'x' THEN S = 'AB';`, `S` is `A`,
+  so a later `IF S = 'A'` matches.
+* `._` is below `.` in conditions. It was read as `.`, so a blank `X`
+  matched `IF X = ._`, and `IF X < .` missed an `X` set to `._`. A
+  value that stays `._` is still read as `.`.
+* A commented recode with a `;` inside quotes, such as
+  `/* IF S = ';' THEN X = .; */`, is read as one rule. It was cut at
+  the `;` and dropped without a word.
+* A commented recode of a code an earlier commented recode named is
+  kept when a statement in between sets the variable to that code
+  again: with `/* IF X = 9 THEN X = .A; */ IF X = .A THEN X = 9;
+  /* IF X = 9 THEN X = .B; */`, the 9 stayed 9 rather than `.B`.
+* A second `INFILE` that names another file is an error. Its `INPUT`
+  read the first file.
+* `FORMAT _ALL_` (or `_NUMERIC_` or `_CHARACTER_`) applies only to the
+  variables defined before it, as in SAS.
+* `OPTIONS OBS=` and `FIRSTOBS=`, `ENCODING` and `TERMSTR` on
+  `FILENAME`, and `TERMSTR` on `INFILE` are still ignored, now with a
+  warning.
+* A numeric `LENGTH` before `INPUT` warns when it names a variable
+  `INPUT` never defines, which SAS makes a column of missing values, or
+  names variables in another order than `INPUT`, which SAS follows.
+* A `VALUE` defined again under another `PROC FORMAT LIBRARY=` warns:
+  the last definition is used, whatever `FMTSEARCH` chooses.
 * A macro definition (`%MACRO name; ... %MEND;`) is an error. Its
   statements were read as the DATA step's, so an `IF X = 1 THEN X = 9;`
   in a macro never called changed `X`.

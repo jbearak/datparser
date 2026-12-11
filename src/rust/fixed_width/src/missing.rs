@@ -8,6 +8,9 @@ pub const NOT_MISSING: u8 = 0;
 pub const SYSTEM: u8 = 1;
 /// The largest code, `.z`.
 pub const LAST: u8 = 27;
+/// SAS's `._`, below `.`. Only conditions tell it from `.`: a value
+/// leaves the reader as `.`.
+pub const UNDERSCORE: u8 = 28;
 
 /// The name of a missing code: `.`, `.a`, ... `.z`.
 pub fn name(code: u8) -> Option<String> {

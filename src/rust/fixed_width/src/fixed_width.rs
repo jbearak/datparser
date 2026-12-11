@@ -22,7 +22,7 @@ use std::fmt;
 
 use crate::encoding::{to_windows_1252, utf8_in_other_bytes, windows_1252};
 use crate::error::{Error, Result};
-use crate::missing::{self, NOT_MISSING, SYSTEM};
+use crate::missing::{self, NOT_MISSING, SYSTEM, UNDERSCORE};
 use crate::types::StorageType;
 use crate::value_label::{ValueLabel, ValueLabelSet};
 
@@ -353,6 +353,7 @@ impl<'d> FixedWidth<'d> {
                 warn(&mut data_warnings, WarningKind::NotAllUtf8, message);
             }
         }
+        layout.fit_text(utf8);
         let program = Program::new(layout, recodes, &mut warnings)?;
         // What the read will cost: record selection on every record, then
         // each wanted variable of each kept record.
@@ -612,6 +613,7 @@ impl Tok {
         match self {
             Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => s.clone(),
             Tok::Str(s) => format!("'{s}'"),
+            Tok::Missing(UNDERSCORE) => "._".into(),
             Tok::Missing(c) => missing::name(*c).unwrap_or_default(),
         }
     }
@@ -872,9 +874,44 @@ fn plain_statements(src: &str) -> Result<Vec<Statement>> {
     Ok(out)
 }
 
-/// The comment `src[start..end]`, which begins on `line`, split on raw
-/// `;` (so that a quote cannot run past one) into pieces each lexed on
-/// its own. A final piece without `;` counts: the comment is lexed apart
+/// Where the comment piece starting at `b[a]` ends: the first `;` before
+/// `end`, outside a quoted string that closes on its own line if the
+/// piece starts with `IF`, so that `IF S = ';' THEN X = .;` is one rule.
+/// A quote that does not close there is prose, such as an apostrophe, and
+/// a `;` after it still ends the piece; so does one in the quotes of a
+/// piece of prose, which cannot hide a rule's neighbours.
+fn piece_end(b: &[u8], a: usize, end: usize) -> usize {
+    let first = (a..end).find(|&j| !b[j].is_ascii_whitespace()).unwrap_or(end);
+    let rule = b[first..end].get(..2).is_some_and(|w| w.eq_ignore_ascii_case(b"IF"))
+        && !b.get(first + 2).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_');
+    if !rule {
+        return (a..end).find(|&j| b[j] == b';').unwrap_or(end);
+    }
+    let mut j = a;
+    while j < end {
+        match b[j] {
+            b';' => return j,
+            q @ (b'\'' | b'"') => {
+                let mut k = j + 1;
+                let close = loop {
+                    match b.get(k) {
+                        Some(&c) if k < end && c == q && b.get(k + 1) == Some(&q) && k + 1 < end => k += 2,
+                        Some(&c) if k < end && c == q => break Some(k),
+                        Some(&c) if k < end && c != b'\n' => k += 1,
+                        _ => break None,
+                    }
+                };
+                j = close.map_or(j + 1, |k| k + 1);
+            }
+            _ => j += 1,
+        }
+    }
+    end
+}
+
+/// The comment `src[start..end]`, which begins on `line`, split on `;`
+/// outside quotes that close on their line (so that a quote cannot run
+/// past a line's end) into pieces each lexed on its own. A final piece without `;` counts: the comment is lexed apart
 /// from the code around it. Empty pieces are left out.
 fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: usize) -> Result<Unit> {
     let b = &src.as_bytes()[..end];
@@ -882,7 +919,7 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
     let mut line_at = line;
     let mut a = start;
     while a < end {
-        let stop = (a..end).find(|&j| b[j] == b';').unwrap_or(end);
+        let stop = piece_end(b, a, end);
         let mut toks = Vec::new();
         let mut spans = Vec::new();
         let mut l = line_at;
@@ -1064,7 +1101,7 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
         // `.A` but not `.ABC`; `.` alone (also ending a format name).
         if let Some(&l) = b.get(i + 1) {
             if (l.is_ascii_alphabetic() || l == b'_') && !b.get(i + 2).is_some_and(|&x| word_char(x)) {
-                let code = if l == b'_' { SYSTEM } else { l.to_ascii_lowercase() - b'a' + 2 };
+                let code = if l == b'_' { UNDERSCORE } else { l.to_ascii_lowercase() - b'a' + 2 };
                 return Ok((Tok::Missing(code), i + 2));
             }
         }
@@ -1210,6 +1247,9 @@ struct Layout {
     fixed: bool,
     /// An `INFILE` has set `fixed` and `lrecl`.
     infile: bool,
+    /// The file the first `INFILE` names: its quoted path, or its
+    /// fileref in upper case.
+    infile_name: String,
     /// Conditions under which a record is dropped.
     deletes: Vec<Cond>,
     assigns: Vec<Assign>,
@@ -1255,6 +1295,25 @@ impl Layout {
 
     fn find(&self, name: &str) -> Option<usize> {
         self.by_name.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// Cut each text assigned to a string to the string's length, its
+    /// columns' count, as SAS does: after `S = 'AB'` a one-column `S` is
+    /// `'A'`. Text from a UTF-8 file is cut before a character that
+    /// would not fit whole.
+    fn fit_text(&mut self, utf8: bool) {
+        for a in &mut self.assigns {
+            let (Const::Str(s), Some((start, end))) = (&mut a.value, self.vars[a.target].cols) else { continue };
+            let mut w = end - start + 1;
+            if w >= s.len() {
+                continue;
+            }
+            // A UTF-8 character's later bytes are 0b10xxxxxx.
+            while utf8 && w > 0 && s[w] & 0xc0 == 0x80 {
+                w -= 1;
+            }
+            s.truncate(w);
+        }
     }
 
     /// Keep the assignments whose `keep` is true, and `made`'s counts in
@@ -1311,7 +1370,18 @@ fn parse_setup(
     let mut held = false;
     let mut labels: Vec<(Loc, String, String)> = Vec::new();
     let mut label_statements: Vec<&Statement> = Vec::new();
-    let mut formats: Vec<(Loc, String, Option<String>)> = Vec::new();
+    // Each FORMAT pair, with the number of variables INPUT defined
+    // before it and of `lengths` before it: `_NUMERIC_` and the like are
+    // those variables.
+    let mut formats: Vec<FormatPair> = Vec::new();
+    // Names a numeric LENGTH in the DATA step gave before INPUT defined
+    // them, with the number of variables defined then: SAS makes them
+    // columns, in that place.
+    let mut lengths: Vec<(Loc, String, usize)> = Vec::new();
+    // The library of this PROC FORMAT step (`LIBRARY=`), in upper case,
+    // and that of each format defined.
+    let mut library = String::from("WORK.FORMATS");
+    let mut libraries: HashMap<String, String> = HashMap::new();
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
@@ -1373,13 +1443,37 @@ fn parse_setup(
                     let message = format!("{}: FILENAME's RECFM and LRECL are ignored; records are read as INFILE gives them", st.loc);
                     warn(warnings, WarningKind::SkippedStatement, message);
                 }
+                let option = |w: &[Tok]| (w[0].is_word("ENCODING") || w[0].is_word("TERMSTR")) && w[1].is_sym("=");
+                if st.toks.get(2..).is_some_and(|t| t.windows(2).any(option)) {
+                    let message = format!(
+                        "{}: FILENAME's ENCODING and TERMSTR are ignored; the data is read as UTF-8 if it is valid UTF-8, and as Windows-1252 if not, \
+                         and records end at LF or CRLF, or at CR in a file with no LF",
+                        st.loc
+                    );
+                    warn(warnings, WarningKind::SkippedStatement, message);
+                }
                 continue;
             }
-            "LIBNAME" | "OPTIONS" | "TITLE" => continue,
+            // Options that choose which records are read would apply to
+            // the INFILE: every record is read.
+            "OPTIONS" => {
+                let option = |w: &[Tok]| (w[0].is_word("OBS") || w[0].is_word("FIRSTOBS")) && w[1].is_sym("=");
+                if st.toks.windows(2).any(option) {
+                    let message = format!("{}: OPTIONS' OBS and FIRSTOBS are ignored; every record is read", st.loc);
+                    warn(warnings, WarningKind::SkippedStatement, message);
+                }
+                continue;
+            }
+            "LIBNAME" | "TITLE" => continue,
             // A number's LENGTH sets only how many bytes SAS stores it in.
             // A string's (`LENGTH s $ 5`) can cut what INPUT reads, so it
             // is skipped with a warning below.
-            "LENGTH" if !st.toks.iter().any(|t| t.is_sym("$")) => continue,
+            "LENGTH" if !st.toks.iter().any(|t| t.is_sym("$")) => {
+                if in_data {
+                    length_names(st, &layout, &mut lengths);
+                }
+                continue;
+            }
             "RUN" | "QUIT" => {
                 // The step's statements are read all the same.
                 if st.toks.get(1).is_some_and(|t| t.is_word("CANCEL")) {
@@ -1392,6 +1486,21 @@ fn parse_setup(
             "PROC" => {
                 in_format = st.toks.get(1).is_some_and(|t| t.is_word("FORMAT"));
                 in_other_proc = !in_format;
+                if in_format {
+                    let at = st.toks.windows(3).position(|w| (w[0].is_word("LIBRARY") || w[0].is_word("LIB")) && w[1].is_sym("="));
+                    // A libref alone is its catalog FORMATS: `work` is
+                    // `WORK.FORMATS`, and `work.other` another catalog.
+                    library = match at.map(|i| &st.toks[i + 2..]) {
+                        Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase(),
+                        // `work.a` lexes as `work` and the missing value `.a` (`work._` as `._`).
+                        Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != SYSTEM => {
+                            format!("{l}{}", Tok::Missing(*c).show()).to_ascii_uppercase()
+                        }
+                        Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()),
+                        Some([other, ..]) => other.show(),
+                        _ => "WORK.FORMATS".into(),
+                    };
+                }
                 in_data = false;
                 step_input = false;
                 if !in_format {
@@ -1422,6 +1531,20 @@ fn parse_setup(
                 continue;
             }
             "VALUE" if in_format => {
+                // SAS keeps each library's format and FMTSEARCH chooses;
+                // here the last VALUE of a name replaces the others.
+                if let Some(Tok::Word(name)) = st.toks.iter().skip(1).find(|t| !t.is_sym("$")) {
+                    let dollar = if st.toks.get(1).is_some_and(|t| t.is_sym("$")) { "$" } else { "" };
+                    let name = format!("{dollar}{}", name.to_ascii_lowercase());
+                    if libraries.get(&name).is_some_and(|l| *l != library) {
+                        let message = format!(
+                            "{}: VALUE {name} is defined in LIBRARY={} after LIBRARY={}; the last definition is used, whatever FMTSEARCH says",
+                            st.loc, library, libraries[&name]
+                        );
+                        warn(warnings, WarningKind::SkippedStatement, message);
+                    }
+                    libraries.insert(name, library.clone());
+                }
                 parse_value(st, st.src(texts), &mut layout, warnings)?;
                 continue;
             }
@@ -1458,7 +1581,7 @@ fn parse_setup(
             // Read once every INPUT is: telling a label with stray quotes
             // from labels without `=` takes the variables' names.
             "LABEL" => label_statements.push(st),
-            "FORMAT" => parse_format(st, &mut formats)?,
+            "FORMAT" => parse_format(st, (layout.vars.len(), lengths.len()), &mut formats)?,
             "IF" if saw_input => match parse_if(st, &mut layout, warnings)? {
                 IfKind::Delete => after_delete = true,
                 IfKind::Assign | IfKind::Skipped => {}
@@ -1480,6 +1603,7 @@ fn parse_setup(
         );
     }
     overlaps(&layout, warnings);
+    length_order(&layout, &lengths, warnings);
     // Records are cut at LRECL, so columns past it are always blank.
     if let Some(l) = layout.lrecl {
         let past = layout.vars.iter().filter_map(|v| v.cols.map(|(_, e)| e)).max().filter(|&e| e > l);
@@ -1504,7 +1628,23 @@ fn parse_setup(
     // Whether `_ALL_`, `_NUMERIC_` and `_CHARACTER_` were met.
     let mut lists = [false; 3];
     let mut unknown = Vec::new();
-    for (loc, name, mut fmt) in formats.into_iter().rev() {
+    // Per variable a LENGTH named before INPUT defined it, the first such
+    // place in `lengths`.
+    let mut length_at: HashMap<usize, usize> = HashMap::new();
+    for (i, (_, name, _)) in lengths.iter().enumerate() {
+        if let Some(k) = layout.find(name) {
+            length_at.entry(k).or_insert(i);
+        }
+    }
+    // Per variable a FORMAT named, the first such pair: that defines it
+    // for the lists after it.
+    let mut format_at: HashMap<usize, usize> = HashMap::new();
+    for (i, (_, name, _, _)) in formats.iter().enumerate() {
+        if let Some(k) = layout.find(name) {
+            format_at.entry(k).or_insert(i);
+        }
+    }
+    for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
@@ -1518,8 +1658,9 @@ fn parse_setup(
                 continue;
             }
             lists[which] = true;
-            for (v, d) in layout.vars.iter_mut().zip(&mut decided) {
-                if !*d && (which == 0 || v.is_str == (which == 2)) {
+            for (k, (v, d)) in layout.vars.iter_mut().zip(&mut decided).enumerate() {
+                let before = k < defined || length_at.get(&k).is_some_and(|&i| i < named) || format_at.get(&k).is_some_and(|&i| i < at);
+                if before && !*d && (which == 0 || v.is_str == (which == 2)) {
                     (v.format, *d) = (fmt.clone(), true);
                 }
             }
@@ -1539,6 +1680,41 @@ fn parse_setup(
     nul_in_labels(&layout, warnings);
     admit_commented(&mut layout)?;
     Ok(layout)
+}
+
+/// Warn about the variables a `LENGTH` names before `INPUT` defines them:
+/// one `INPUT` never defines is a column of `.` in SAS, missing here; and
+/// SAS orders the columns as they are first named, here as `INPUT`
+/// defines them.
+fn length_order(layout: &Layout, lengths: &[(Loc, String, usize)], warnings: &mut Vec<FixedWidthWarning>) {
+    let mut placed = vec![false; layout.vars.len()];
+    let mut sas: Vec<usize> = Vec::new();
+    let mut next = 0;
+    for (loc, name, defined) in lengths {
+        let Some(k) = layout.find(name) else {
+            let message = format!("{loc}: LENGTH names {name}, which INPUT does not define; SAS would make it a column of missing values");
+            warn(warnings, WarningKind::UnknownName, message);
+            continue;
+        };
+        while next < *defined {
+            if !placed[next] {
+                placed[next] = true;
+                sas.push(next);
+            }
+            next += 1;
+        }
+        if !placed[k] {
+            placed[k] = true;
+            sas.push(k);
+        }
+    }
+    // Only the variables LENGTH named can be out of place.
+    if sas.iter().enumerate().any(|(i, &k)| i != k) {
+        let message = "LENGTH names variables before INPUT defines them, in another order: SAS orders the columns as LENGTH names them; \
+                       here they are in the order INPUT defines them"
+            .to_string();
+        warn(warnings, WarningKind::SkippedStatement, message);
+    }
 }
 
 /// Warn that `INPUT` reads the record of an `INPUT` before it that did
@@ -1811,14 +1987,28 @@ fn narrow(a: &mut Assign, named: &[HashSet<u64>]) -> bool {
     !fresh.is_empty()
 }
 
+/// A live statement that sets a variable to a number may set it to a code
+/// an earlier commented recode named: a later commented recode of that
+/// code changes it again, so the code is no longer the earlier one's.
+fn unname(a: &Assign, named: &mut [HashSet<u64>]) {
+    if let Const::Num(x) = a.value {
+        named[a.target].remove(&code_key(x));
+    }
+}
+
 /// Drop from each commented recode the codes an earlier one names, and
-/// the recode if none is left: the earlier one sets them first. Done once
+/// the recode if none is left: the earlier one sets them first, unless a
+/// live statement in between sets the variable to one again. Done once
 /// the commented recodes are settled, so that one skipped for want of
 /// letters claims none.
 fn narrow_commented(layout: &mut Layout) {
     let mut named: Vec<HashSet<u64>> = vec![HashSet::new(); layout.vars.len()];
     let mut keep = vec![true; layout.assigns.len()];
-    for (i, a) in layout.assigns.iter_mut().enumerate().filter(|(_, a)| a.comment.is_some()) {
+    for (i, a) in layout.assigns.iter_mut().enumerate() {
+        if a.comment.is_none() {
+            unname(a, &mut named);
+            continue;
+        }
         keep[i] = narrow(a, &named);
         let mut codes = Vec::new();
         if keep[i] && matches!(a.value, Const::Missing(_)) && a.cond.recode_codes(a.target, &mut codes) {
@@ -1878,7 +2068,7 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
             [Tok::Num(n)] => integer_key(n, false),
             [Tok::Sym(m), Tok::Num(n)] if m == "-" => integer_key(n, true),
             [Tok::Sym(p), Tok::Num(n)] if p == "+" => integer_key(n, false),
-            [Tok::Missing(c)] if *c > SYSTEM => Some(ValueLabel { value: f64::NAN, missing: *c, text: text.clone() }),
+            [Tok::Missing(c)] if (SYSTEM + 1..=missing::LAST).contains(c) => Some(ValueLabel { value: f64::NAN, missing: *c, text: text.clone() }),
             _ => None,
         };
         match entry {
@@ -1950,6 +2140,10 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
             let message = format!("{}: INFILE's ENCODING is ignored; the data is read as UTF-8 if it is valid UTF-8, and as Windows-1252 if not", st.loc);
             warn(warnings, WarningKind::SkippedStatement, message);
         }
+        if option("TERMSTR") {
+            let message = format!("{}: INFILE's TERMSTR is ignored; records end at LF or CRLF, or at CR in a file with no LF", st.loc);
+            warn(warnings, WarningKind::SkippedStatement, message);
+        }
         if t[i].is_word("LRECL") && t.get(i + 1).is_some_and(|x| x.is_sym("=")) {
             match t.get(i + 2) {
                 // `LRECL=1oops` lexes as 1 and a word.
@@ -1974,9 +2168,30 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     if fixed && lrecl.is_none() {
         return Err(st.error("RECFM=F needs LRECL"));
     }
+    let mut name = match t.get(1) {
+        Some(Tok::Word(w)) => w.to_ascii_uppercase(),
+        Some(other) => other.show(),
+        None => String::new(),
+    };
+    // A member of a fileref's directory: `INFILE src('one.dat')`.
+    if t.get(2).is_some_and(|x| x.is_sym("(")) {
+        for x in t[2..].iter() {
+            name.push_str(&x.show());
+            if x.is_sym(")") {
+                break;
+            }
+        }
+    }
     // One data file is read, with one record layout: a second INFILE
     // without the first's options kept them, and read other records.
     if layout.infile {
+        // SAS reads the next INPUT's values from the file this one names.
+        if name != layout.infile_name {
+            return Err(st.error(&format!(
+                "this INFILE names {name}, and an earlier INFILE {}; one data file is read",
+                layout.infile_name
+            )));
+        }
         if (fixed, lrecl) != (layout.fixed, layout.lrecl) {
             return Err(st.error("this INFILE's records differ from an earlier INFILE's (fixed-length or lines, or LRECL); one data file is read, with one record layout"));
         }
@@ -1988,7 +2203,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         let message = format!("{}: INFILE comes after INPUT; its RECFM and LRECL apply to every record read", st.loc);
         warn(warnings, WarningKind::SkippedStatement, message);
     }
-    (layout.infile, layout.fixed, layout.lrecl) = (true, fixed, lrecl);
+    (layout.infile, layout.fixed, layout.lrecl, layout.infile_name) = (true, fixed, lrecl, name);
     Ok(())
 }
 
@@ -2159,14 +2374,34 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `FORMAT`'s pairs: each name with its format's name in lower case, or
 /// `None` when it is given a SAS format or none, which takes away the
 /// value labels an earlier `FORMAT` gave it.
-fn parse_format(st: &Statement, out: &mut Vec<(Loc, String, Option<String>)>) -> Result<()> {
+fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPair>) -> Result<()> {
     format_pairs(st, |n, f| {
         let f = match f {
             Pair::Value(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::None => None,
         };
-        out.push((st.loc, n.to_string(), f))
+        out.push((st.loc, n.to_string(), f, defined))
     })
+}
+
+/// A `FORMAT` pair: where, the name, its format, and the variables
+/// defined before it (by INPUT, and by the `LENGTH` names before it).
+type FormatPair = (Loc, String, Option<String>, (usize, usize));
+
+/// The names a numeric `LENGTH name ... n ...` gives that no variable has
+/// yet, each with the number of variables defined: SAS makes each a
+/// column there, before those INPUT defines after it.
+fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<(Loc, String, usize)>) {
+    let t = &st.toks;
+    for i in 1..t.len() {
+        if let Tok::Word(name) = &t[i] {
+            // `DEFAULT=n` sets the length of numbers not named.
+            if t.get(i + 1).is_some_and(|x| x.is_sym("=")) || layout.find(name).is_some() {
+                continue;
+            }
+            out.push((st.loc, name.clone(), layout.vars.len()));
+        }
+    }
 }
 
 /// What `FORMAT` gives a name.
@@ -2851,6 +3086,7 @@ impl Program {
                 let mut named: Vec<HashSet<u64>> = vec![HashSet::new(); n];
                 for i in 0..layout.assigns.len() {
                     if layout.assigns[i].comment.is_none() {
+                        unname(&layout.assigns[i], &mut named);
                         continue;
                     }
                     if !narrow(&mut layout.assigns[i], &named) {
@@ -3062,7 +3298,9 @@ impl Program {
                 }
             }
         }
-        (v, tag.unwrap_or(c), bad)
+        // `._` is `.` once read: R and Stata have no `._`.
+        let c = tag.unwrap_or(c);
+        (v, if c == UNDERSCORE { SYSTEM } else { c }, bad)
     }
 
     /// Whether `cond` holds; `current` is the target's value so far.
@@ -3234,7 +3472,7 @@ fn derived_labels(original: &[ValueLabel], recoded: &[(f64, u8)], again: &[u64])
     // Per letter: the codes sent to it with their texts, and their keys.
     let mut moved: Vec<Moved> = Vec::new();
     for &(x, m) in recoded {
-        if m == SYSTEM {
+        if m == SYSTEM || m == UNDERSCORE {
             continue;
         }
         let text = || texts.get(&code_key(x)).map_or_else(|| number_text(x), |t| t.to_string());
@@ -3286,15 +3524,16 @@ fn number_text(x: f64) -> String {
     }
 }
 
-/// SAS's order: every missing value is below every number, and `.` is
-/// below `.a` to `.z`.
+/// SAS's order: every missing value is below every number, and `._` is
+/// below `.`, which is below `.a` to `.z`.
 fn order(a: (f64, u8), b: (f64, u8)) -> std::cmp::Ordering {
+    let rank = |c: u8| if c == UNDERSCORE { 0 } else { c };
     match (a.1, b.1) {
         // `+ 0.0` makes -0 equal to 0, as in recodes.
         (0, 0) => (a.0 + 0.0).total_cmp(&(b.0 + 0.0)),
         (0, _) => std::cmp::Ordering::Greater,
         (_, 0) => std::cmp::Ordering::Less,
-        (x, y) => x.cmp(&y),
+        (x, y) => rank(x).cmp(&rank(y)),
     }
 }
 
