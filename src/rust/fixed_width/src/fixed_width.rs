@@ -1444,6 +1444,9 @@ fn parse_setup(
     // The names a string's LENGTH in the step gave, in lower case: a
     // FORMAT after it does not set their length.
     let mut text_lengths: HashSet<String> = HashSet::new();
+    // Whether such a LENGTH names a list such as `S1-S3`, whose names
+    // are not all in `text_lengths`.
+    let mut text_length_lists = false;
     // The bytes each numeric LENGTH gives, by lower-case name; `None`
     // for DEFAULT=.
     let mut sizes: Vec<(Option<String>, usize)> = Vec::new();
@@ -1452,6 +1455,7 @@ fn parse_setup(
     // library name copied for each of many formats took gigabytes.
     let mut library: Rc<str> = Rc::from("WORK.FORMATS");
     let mut libraries: HashMap<String, Rc<str>> = HashMap::new();
+    let mut all_libraries: HashSet<Rc<str>> = HashSet::from([Rc::clone(&library)]);
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
@@ -1568,7 +1572,7 @@ fn parse_setup(
                     let at = st.toks.windows(3).position(|w| (w[0].is_word("LIBRARY") || w[0].is_word("LIB")) && w[1].is_sym("="));
                     // A libref alone is its catalog FORMATS: `work` is
                     // `WORK.FORMATS`, and `work.other` another catalog.
-                    library = match at.map(|i| &st.toks[i + 2..]) {
+                    let named: Rc<str> = match at.map(|i| &st.toks[i + 2..]) {
                         Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase().into(),
                         // `work.a` lexes as `work` and the missing value `.a` (`work._` as `._`).
                         Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != SYSTEM => {
@@ -1577,6 +1581,15 @@ fn parse_setup(
                         Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()).into(),
                         Some([other, ..]) => other.show().into(),
                         _ => "WORK.FORMATS".into(),
+                    };
+                    // One copy per library, so VALUE compares pointers
+                    // rather than names that may be megabytes long.
+                    library = match all_libraries.get(&named) {
+                        Some(l) => Rc::clone(l),
+                        None => {
+                            all_libraries.insert(Rc::clone(&named));
+                            named
+                        }
                     };
                 }
                 in_data = false;
@@ -1614,7 +1627,7 @@ fn parse_setup(
                 if let Some(Tok::Word(name)) = st.toks.iter().skip(1).find(|t| !t.is_sym("$")) {
                     let dollar = if st.toks.get(1).is_some_and(|t| t.is_sym("$")) { "$" } else { "" };
                     let name = format!("{dollar}{}", name.to_ascii_lowercase());
-                    if libraries.get(&name).is_some_and(|l| *l != library) {
+                    if libraries.get(&name).is_some_and(|l| !Rc::ptr_eq(l, &library)) {
                         // The libraries cut, as one may be megabytes long.
                         let cut = |l: &str| {
                             let mut c = l.chars();
@@ -1671,6 +1684,7 @@ fn parse_setup(
             // numbers count.
             "LENGTH" => {
                 // The names it declares: not `LENGTH`, nor `DEFAULT=`.
+                text_length_lists |= st.toks.iter().any(|t| t.is_sym("-") || t.is_sym("--"));
                 for (i, t) in st.toks.iter().enumerate().skip(1) {
                     if let Tok::Word(w) = t {
                         if !st.toks.get(i + 1).is_some_and(|x| x.is_sym("=")) {
@@ -1695,7 +1709,7 @@ fn parse_setup(
                             // A character format that first defines a
                             // string sets its length in SAS: `$CHAR1.` makes
                             // `S` one byte, though INPUT reads two columns.
-                            if is_text && !text_lengths.contains(&lower) {
+                            if is_text && !text_lengths.contains(&lower) && !text_length_lists {
                                 let message = format!(
                                     "{loc}: FORMAT gives {name} a character format before INPUT or LENGTH defines it; SAS takes {name}'s length \
                                      from the format, which can cut its values, but here {name} is read from all its INPUT columns"

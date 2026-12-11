@@ -1708,6 +1708,8 @@ fn a_character_format_before_input_warns() {
         "DATA; FORMAT N 3.; INPUT N 1-2;",
         "DATA; LENGTH S $ 2; FORMAT S $CHAR1.; INPUT S $ 1-2;",
         "DATA; FORMAT _CHARACTER_ $CHAR1.; INPUT S $ 1-2;",
+        "DATA; LENGTH S1-S3 $ 2; FORMAT S2 $CHAR1.; INPUT S2 $ 1-2;",
+        "DATA; LENGTH S1--S3 $ 2; FORMAT S2 $CHAR1.; INPUT S2 $ 1-2;",
     ] {
         let g = read(setup, "12\n", Recodes::Setup);
         assert!(!g.warnings.iter().any(|w| w.1.contains("character format")), "{setup}: {:?}", g.warnings);
@@ -2360,4 +2362,18 @@ fn input_of_an_automatic_variable_warns() {
         let g = read(setup, "12\n", Recodes::Setup);
         assert!(g.warnings.iter().any(|w| w.1.contains("an automatic variable")), "{setup}: {:?}", g.warnings);
     }
+}
+
+#[test]
+fn a_library_named_again_is_the_same_library() {
+    // Each library is kept once, and VALUE compares which one: a library
+    // named by a later step is the one named before, and another that
+    // differs at its end is another.
+    let (a, b) = (format!("{}a", "x".repeat(100_000)), format!("{}b", "x".repeat(100_000)));
+    let values: String = (1..=20_000).map(|i| format!("VALUE f{i} 1='x'; ")).collect();
+    let setup = format!(
+        "PROC FORMAT LIBRARY='{a}'; {values} RUN; PROC FORMAT LIBRARY='{b}'; {values} RUN; PROC FORMAT LIBRARY='{a}'; {values} RUN; DATA; INPUT X 1;"
+    );
+    let g = read(&setup, "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("VALUE f1 is defined")), "{:?}", &g.warnings[..3]);
 }
