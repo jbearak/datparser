@@ -232,3 +232,41 @@ fn an_infile_name_too_large_for_memory_is_an_error() {
         assert!(e.contains("do not fit in memory"), "{}", &e[..e.len().min(200)]);
     }
 }
+
+#[test]
+fn a_word_or_number_too_large_for_memory_is_an_error() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // An 8 MiB name, number or quoted library, when no allocation of
+    // more than 4 MiB succeeds: copying it aborted.
+    let n = 8 << 20;
+    let word = format!("DATA; INPUT A 1; LENGTH {} 8;", "x".repeat(n));
+    let num = format!("DATA; INPUT A {};", "1".repeat(n));
+    for setup in [word, num] {
+        let e = parse_under(4 << 20, &[setup.as_bytes()], false).err().expect("an error");
+        assert!(e.contains("do not fit in memory"), "{}", &e[..e.len().min(200)]);
+    }
+    // A library's name fits as a token, and did not with its quotes or
+    // `.FORMATS` added.
+    for lib in [format!("'{}'", "x".repeat(n)), "x".repeat(n), format!("{}.c", "x".repeat(n))] {
+        let setup = format!("PROC FORMAT LIBRARY={lib}; VALUE f 1='a'; DATA; INPUT A 1;");
+        let e = parse_under(n + 1, &[setup.as_bytes()], false).err().expect("an error");
+        assert!(e.contains("do not fit in memory") || e.contains("longer than 32"), "{}", &e[..e.len().min(200)]);
+    }
+}
+
+#[test]
+fn a_warning_shows_a_long_label_without_copying_it() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // The label fits, and its warning copied it whole, which did not.
+    let n = 8 << 20;
+    // A label with stray quotes, read to the line's last quote; a run of
+    // digits, as a long word is refused for its name.
+    let long = "1".repeat(n);
+    let stray = format!("PROC FORMAT; VALUE mf 2 = \"\"{long}\" B\"; DATA; INPUT M 1; FORMAT M mf.;");
+    let parsed = parse_under(n + 64, &[stray.as_bytes()], false).unwrap();
+    CAP.store(n + 64, SeqCst);
+    let r = FixedWidth::read(parsed, Cow::Owned(b"1\n".to_vec()), Recodes::Setup, None);
+    CAP.store(usize::MAX, SeqCst);
+    let (_, warnings) = r.map_err(|e| e.message).unwrap();
+    assert!(warnings[0].message.contains("stray quotes") && warnings[0].message.len() < 300, "{}", &warnings[0].message[..200]);
+}

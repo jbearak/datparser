@@ -258,6 +258,14 @@
   except where the release publishes.
 * `n_max = 0` and `col_select = character(0)` no longer hand R's empty
   vectors to Rust as slices, which was undefined behaviour.
+* A name, number or quoted `LIBRARY=` too large to copy is an error
+  rather than an abort that takes R down.
+* Record selection by `IF ... THEN DELETE` and reading the columns now
+  share one allowance of steps. Each was checked alone, so together
+  they could take twice what a data file allows.
+* A warning about a value label shows its label and key cut short.
+  They were shown whole: a label of megabytes could abort R, and a key
+  of thousands of tokens filled the warning.
 
 # datparser 0.1.1
 

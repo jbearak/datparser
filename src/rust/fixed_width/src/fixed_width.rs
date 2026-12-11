@@ -420,9 +420,12 @@ impl<'d> FixedWidth<'d> {
                 data.len()
             ))
         };
+        // Selection and reading share the allowance: each checked alone,
+        // together they took twice what it allows.
+        let mut select_cost = 0usize;
         if !program.layout.deletes.is_empty() {
             let all = Lengths::new(&records);
-            let select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all, None)));
+            select_cost = program.layout.deletes.iter().fold(0usize, |sum, c| sum.saturating_add(program.cond_cost(c, &all, None)));
             if select_cost > allowance {
                 return Err(too_much("selecting the records"));
             }
@@ -458,7 +461,7 @@ impl<'d> FixedWidth<'d> {
             })
             .collect();
         let costs = program.costs(&Lengths::new(&kept));
-        let cost = (0..n).filter(|&k| wanted[k]).fold(0usize, |sum, k| sum.saturating_add(costs[k]));
+        let cost = (0..n).filter(|&k| wanted[k]).fold(select_cost, |sum, k| sum.saturating_add(costs[k]));
         if cost > allowance {
             return Err(too_much(&format!("reading {} records of the columns asked for", kept.len())));
         }
@@ -790,6 +793,39 @@ fn push_name(out: &mut String, tok: &Tok, upper: bool) -> Result<()> {
     Ok(())
 }
 
+/// `toks` shown joined by `sep`, cut to 80 characters with `...`.
+/// Only the tokens that can show are read: a statement of millions would
+/// otherwise be written out whole to show 80 characters. A token is cut
+/// too, as one may be megabytes long.
+fn toks_shown(toks: &[Tok], sep: &str) -> String {
+    let mut s = String::new();
+    let mut n = 0;
+    for (i, t) in toks.iter().enumerate() {
+        if n > 80 {
+            break;
+        }
+        if i > 0 {
+            for c in sep.chars().take(81 - n.min(81)) {
+                s.push(c);
+                n += 1;
+            }
+        }
+        let (quote, text): (&str, Cow<str>) = match t {
+            Tok::Word(w) | Tok::Num(w) | Tok::Sym(w) => ("", Cow::Borrowed(w)),
+            Tok::Str(w) => ("'", Cow::Borrowed(w)),
+            Tok::Missing(_) => ("", Cow::Owned(t.show())),
+        };
+        for c in quote.chars().chain(text.chars()).chain(quote.chars()).take(81 - n.min(81)) {
+            s.push(c);
+            n += 1;
+        }
+    }
+    if n > 80 {
+        s = s.chars().take(77).collect::<String>() + "...";
+    }
+    s
+}
+
 /// `s` cut to 80 characters, with `...` if it was cut, for a message.
 fn excerpt(s: &str) -> String {
     let mut chars = s.chars();
@@ -844,33 +880,7 @@ impl Statement {
 
     /// Its tokens, cut short, with the `;`.
     fn code(&self) -> String {
-        // Only the tokens that can show: a statement of millions would
-        // otherwise be written out whole to show 80 characters.
-        // A token is cut too, as one may be megabytes long.
-        let mut s = String::new();
-        let mut n = 0;
-        for (i, t) in self.toks.iter().enumerate() {
-            if n > 80 {
-                break;
-            }
-            if i > 0 {
-                s.push(' ');
-                n += 1;
-            }
-            let (quote, text): (&str, Cow<str>) = match t {
-                Tok::Word(w) | Tok::Num(w) | Tok::Sym(w) => ("", Cow::Borrowed(w)),
-                Tok::Str(w) => ("'", Cow::Borrowed(w)),
-                Tok::Missing(_) => ("", Cow::Owned(t.show())),
-            };
-            for c in quote.chars().chain(text.chars()).chain(quote.chars()).take(81 - n.min(81)) {
-                s.push(c);
-                n += 1;
-            }
-        }
-        if n > 80 {
-            s = s.chars().take(77).collect::<String>() + "...";
-        }
-        format!("{s};")
+        format!("{};", toks_shown(&self.toks, " "))
     }
 
     fn error(&self, what: &str) -> Error {
@@ -1233,6 +1243,15 @@ fn format_start(b: &[u8]) -> bool {
 }
 
 /// The token starting at `b[i]` and the index after it.
+/// A copy of the ASCII word or number `b`, once there is room for it: a
+/// name of many megabytes that did not fit aborted, taking R down.
+fn owned_ascii(b: &[u8]) -> Result<String> {
+    let mut s = String::new();
+    s.try_reserve_exact(b.len()).map_err(|_| Error::invalid(NO_ROOM))?;
+    s.push_str(std::str::from_utf8(b).expect("a word or number is ASCII"));
+    Ok(s)
+}
+
 fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
     let c = b[i];
     let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -1275,7 +1294,7 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
         while j < b.len() && word_char(b[j]) {
             j += 1;
         }
-        return Ok((Tok::Word(String::from_utf8_lossy(&b[i..j]).into_owned()), j));
+        return Ok((Tok::Word(owned_ascii(&b[i..j])?), j));
     }
     if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
         let mut j = i;
@@ -1294,7 +1313,7 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
                 j += 1;
             }
         }
-        return Ok((Tok::Num(String::from_utf8_lossy(&b[i..j]).into_owned()), j));
+        return Ok((Tok::Num(owned_ascii(&b[i..j])?), j));
     }
     if c == b'.' {
         // `.A` but not `.ABC`; `.` alone (also ending a format name).
@@ -1599,9 +1618,9 @@ fn parse_setup(
     // The library of this PROC FORMAT step (`LIBRARY=`), in upper case,
     // and that of each format defined. Shared, not copied: a long
     // library name copied for each of many formats took gigabytes.
-    let mut library: Rc<str> = Rc::from("WORK.FORMATS");
-    let mut libraries: HashMap<String, Rc<str>> = HashMap::new();
-    let mut all_libraries: HashSet<Rc<str>> = HashSet::from([Rc::clone(&library)]);
+    let mut library: Rc<String> = Rc::new("WORK.FORMATS".into());
+    let mut libraries: HashMap<String, Rc<String>> = HashMap::new();
+    let mut all_libraries: HashSet<Rc<String>> = HashSet::from([Rc::clone(&library)]);
     let mut duplicates: Vec<String> = Vec::new();
     // The variables in `duplicates`.
     let mut seen: HashSet<usize> = HashSet::new();
@@ -1609,7 +1628,7 @@ fn parse_setup(
     // the comment is in the step it interrupted, as SAS, which never
     // reads it, would have it.
     // The library too: a commented `PROC FORMAT LIBRARY=...` names none.
-    let mut before_comment: Option<([bool; 6], Rc<str>)> = None;
+    let mut before_comment: Option<([bool; 6], Rc<String>)> = None;
     // The block comment being read as code, by its file and where it
     // ends.
     let mut block: Option<(Option<usize>, usize)> = None;
@@ -1745,16 +1764,31 @@ fn parse_setup(
                     let at = st.toks.windows(3).position(|w| (w[0].is_word("LIBRARY") || w[0].is_word("LIB")) && w[1].is_sym("="));
                     // A libref alone is its catalog FORMATS: `work` is
                     // `WORK.FORMATS`, and `work.other` another catalog.
-                    let named: Rc<str> = match at.map(|i| &st.toks[i + 2..]) {
-                        Some([Tok::Word(l), Tok::Missing(SYSTEM), Tok::Word(c), ..]) => format!("{l}.{c}").to_ascii_uppercase().into(),
-                        // `work.a` lexes as `work` and the missing value `.a` (`work._` as `._`).
-                        Some([Tok::Word(l), Tok::Missing(c), ..]) if *c != SYSTEM => {
-                            format!("{l}{}", Tok::Missing(*c).show()).to_ascii_uppercase().into()
+                    // Each piece asks for its room first: a name of
+                    // megabytes that did not fit aborted.
+                    let mut named = String::new();
+                    match at.map(|i| &st.toks[i + 2..]) {
+                        Some([l @ Tok::Word(_), dot @ Tok::Missing(SYSTEM), c @ Tok::Word(_), ..]) => {
+                            for t in [l, dot, c] {
+                                push_name(&mut named, t, true)?;
+                            }
                         }
-                        Some([Tok::Word(l), ..]) => format!("{}.FORMATS", l.to_ascii_uppercase()).into(),
-                        Some([other, ..]) => other.show().into(),
-                        _ => "WORK.FORMATS".into(),
-                    };
+                        // `work.a` lexes as `work` and the missing value `.a` (`work._` as `._`).
+                        Some([l @ Tok::Word(_), m @ Tok::Missing(c), ..]) if *c != SYSTEM => {
+                            push_name(&mut named, l, true)?;
+                            push_name(&mut named, m, true)?;
+                            named.make_ascii_uppercase();
+                        }
+                        Some([l @ Tok::Word(_), ..]) => {
+                            push_name(&mut named, l, true)?;
+                            named.try_reserve(".FORMATS".len()).map_err(|_| Error::invalid(NO_ROOM))?;
+                            named.push_str(".FORMATS");
+                        }
+                        Some([other, ..]) => push_name(&mut named, other, false)?,
+                        _ => named.push_str("WORK.FORMATS"),
+                    }
+                    // Moved, not copied, into its `Rc`.
+                    let named = Rc::new(named);
                     // One copy per library, so VALUE compares pointers
                     // rather than names that may be megabytes long.
                     library = match all_libraries.get(&named) {
@@ -2440,11 +2474,16 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
         match entry {
             Some(mut e) => {
                 if let Some(loc) = stray {
-                    let shown: Vec<String> = key.iter().map(Tok::shown).collect();
+                    // The key and label cut short: a key may be millions
+                    // of tokens, and a label megabytes.
                     warn(
                         warnings,
                         WarningKind::ValueLabelQuotes,
-                        format!("{loc}: VALUE {name}: the label of {} has stray quotes; read to the line's last quote: {text}", shown.join("")),
+                        format!(
+                            "{loc}: VALUE {name}: the label of {} has stray quotes; read to the line's last quote: {}",
+                            toks_shown(key, ""),
+                            excerpt(&text)
+                        ),
                     );
                 }
                 e.text = text;
@@ -2455,11 +2494,14 @@ fn parse_value(st: &Statement, src: &str, layout: &mut Layout, warnings: &mut Ve
                 labels.push(Some(e));
             }
             None => {
-                let shown: Vec<String> = key.iter().map(Tok::shown).collect();
                 warn(
                     warnings,
                     WarningKind::SkippedValueLabel,
-                    format!("{}: VALUE {name}: skipped the label of {}: Stata labels only whole numbers and .a to .z", st.loc, shown.join("")),
+                    format!(
+                        "{}: VALUE {name}: skipped the label of {}: Stata labels only whole numbers and .a to .z",
+                        st.loc,
+                        toks_shown(key, "")
+                    ),
                 );
             }
         }
