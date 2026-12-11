@@ -2,6 +2,26 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* Texts are compared as SAS compares them, the shorter padded with
+  blanks: a string `A` followed by byte 1 was above `'A'`, and is now
+  below it.
+* `LABEL X = ' '` takes `X`'s label away, as in SAS. It was a label of
+  one blank.
+* A short record that `IF ... THEN DELETE` drops after `INPUT` read
+  past its end counts in the short-records warning. SAS's default
+  `FLOWOVER` reads the missing fields from the next line, so the
+  records after it differ from SAS's; it was dropped without a word.
+* A `FORMAT` in the DATA step that names a variable before `INPUT`
+  defines it, or one `INPUT` never defines, warns as `LENGTH` does:
+  SAS makes the column there.
+* A numeric `LENGTH` (or `DEFAULT=`) under 8 bytes warns when a value
+  read needs more bytes: SAS stores 8193 in 3 bytes as 8192. Values are
+  still read in full.
+* `INFILE`'s `EXPANDTABS` is still ignored, now with a warning.
+* A double-quoted label, value label or compared text that holds
+  `%name` or `&name` warns: SAS resolves the macro reference there.
+* A variable named `_N_` or `_ERROR_` warns: SAS never writes these
+  automatic variables to the data set.
 * A text assigned to a string is cut to the string's columns, as SAS
   cuts it: after `INPUT S $ 1; IF S = 'x' THEN S = 'AB';`, `S` is `A`,
   so a later `IF S = 'A'` matches.

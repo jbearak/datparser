@@ -103,7 +103,8 @@
 #'   `datparser_fixed_width_warning` (and `datakit_fixed_width_warning`,
 #'   its class before datparser); the tibble's `warnings` attribute
 #'   lists them all ([datparser_conditions]). A `LENGTH` statement for numbers, which sets only
-#'   how SAS stores them, is skipped without one. A variable label with
+#'   how SAS stores them, is skipped without one, unless a value read
+#'   needs more bytes than it gives. A variable label with
 #'   stray quotes inside it, such as
 #'   `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"` in CDC's
 #'   2011-2013 to 2015-2017 setups, is read from its first quote to its

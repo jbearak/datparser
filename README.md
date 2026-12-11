@@ -298,15 +298,15 @@ setups use. `?datparser_setup` has the full list.
 | Statement | Read as |
 |---|---|
 | `INPUT name [$] start[-end] ...` | Each variable's columns; `$` for a string. Columns may overlap; two ranges that run into each other, neither inside the other, get a warning. Every `INPUT` reads the same record; one after an `INPUT` with no trailing `@`, where SAS would read the next record, gets a warning. |
-| `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER` and `DSD` are ignored with a warning. |
+| `INFILE ... LRECL=n RECFM=F` | `RECFM=F` or `FB`: records of `n` bytes with no line breaks. Otherwise records are lines and `LRECL` cuts them. `FIRSTOBS`, `OBS`, `DLM`, `DLMSTR`, `DELIMITER`, `DSD` and `EXPANDTABS` are ignored with a warning. |
 | `IF cond THEN DELETE;` `ELSE INPUT ...;` | Record selection, before `skip` and `n_max` count. |
 | `IF cond THEN X = value;` | Runs: recodes as `recodes` says; other assignments under every mode, if the order rules allow them. |
 | `X = INPUT(S, w.);` | A number made from the first `w` bytes of a string variable. |
-| `LABEL` | Variable labels. |
+| `LABEL` | Variable labels. A blank label (`X = ' '`) takes the label away. |
 | `PROC FORMAT; VALUE ...;` and `FORMAT` | Value labels on whole numbers and `.A` to `.Z`. The last `FORMAT` to name a variable decides its labels, as in SAS. A width after a format's name (`yn8.`) is allowed. |
 | `RUN`, `QUIT` | End a `PROC` step, without a warning; they do not end the data step. |
 | `DATA` | Starts the data step. Every DATA step is read into one data set, so a `DATA` after an `INPUT` gets a warning. |
-| `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning (`TITLE = ...` and the like are assignments). |
+| `LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`, a number's `LENGTH` | Ignored, without a warning (`TITLE = ...` and the like are assignments). A number's `LENGTH` warns when a value read needs more bytes than it gives. |
 
 A condition compares an `INPUT` variable with a number, a quoted string
 or a missing value (`=`, `^=`, `~=`, `<`, `<=`, `>`, `>=`, or `EQ`,
@@ -374,7 +374,8 @@ df <- withCallingHandlers(
 ```
 
 A `LENGTH` statement for numbers, which only sets how SAS stores them,
-is skipped without a warning. A variable label with stray quotes
+is skipped without a warning, unless a value read needs more bytes
+than it gives. A variable label with stray quotes
 inside it, such as `X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"`
 in CDC's 2011-2013 to 2015-2017 setups, is read from its first quote
 to its last, without a warning. A value label with stray quotes, such

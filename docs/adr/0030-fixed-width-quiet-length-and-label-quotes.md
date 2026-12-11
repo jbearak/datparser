@@ -37,3 +37,13 @@ Neither warning reports a changed value:
 - CDC's 2017-2019 files read without a warning. The 2006-2010 to
   2015-2017 setups still warn about value labels Stata cannot hold:
   labels on ranges and character formats.
+
+## Addendum (datparser)
+
+A numeric `LENGTH` under 8 bytes does change a value when the value
+needs more bytes: SAS keeps only the first bytes of the double, so
+`LENGTH X 3` stores 8193 as 8192. The statement is still skipped
+without a warning, and values are still read in full, but a read warns
+for each variable with a value that needs more bytes than its `LENGTH`
+(or `DEFAULT=`) gives. A file whose values fit their lengths reads as
+before, without a warning.

@@ -411,7 +411,7 @@ fn lines_and_lrecl() {
     assert_eq!(g.nums("A"), [Ok(1.0), Ok(3.0), Ok(5.0)]);
     assert_eq!(g.nums("B"), [Ok(2.0), Err(M), Ok(6.0)]);
     assert_eq!(g.kinds(), [WarningKind::ShortRecords]);
-    assert!(g.warnings[0].1.starts_with("1 records are shorter than column 4"));
+    assert!(g.warnings[0].1.starts_with("1 records are shorter than the columns INPUT reads from them, up to column 4;"));
     // An empty last line is not a record.
     assert_eq!(read(setup, "0102\n", Recodes::Setup).nums("A").len(), 1);
 }
@@ -1444,10 +1444,12 @@ fn reads_that_would_take_too_long_are_refused() {
     let g = read("DATA; INPUT S $ 1-1048576;", &data, Recodes::Setup);
     assert_eq!(g.strs("S").len(), 301);
     // So does the text a string is compared with, up to the longest text
-    // a statement assigns the string: a long text against a one-byte
-    // field is cheap, against a long assigned text it is not.
+    // a statement assigns the string, and its longest run of blanks: a
+    // long text without one against a one-byte field is cheap, against
+    // a long assigned text it is not.
     let long = format!("a{}b", " ".repeat(1 << 20));
-    let g = read(&format!("DATA; INPUT S $ 1 X 2; IF S = '{long}' THEN X = 1;"), &"a1\n".repeat(1000), Recodes::Setup);
+    let dense = format!("a{}", "b".repeat(1 << 20));
+    let g = read(&format!("DATA; INPUT S $ 1 X 2; IF S = '{dense}' THEN X = 1;"), &"a1\n".repeat(1000), Recodes::Setup);
     assert_eq!(g.nums("X").len(), 1000);
     // 130 records: the assignment alone costs about 1.4e8, and the
     // comparison of S with the text it may hold doubles that. S's
@@ -2146,7 +2148,7 @@ fn a_length_before_input_warns_of_columns_sas_would_add_or_move() {
     assert_eq!(g.names, ["A", "B"]);
     assert!(g.warnings.iter().any(|w| w.1.contains("LENGTH names C, which INPUT does not define")), "{:?}", g.warnings);
     let g = read("DATA; LENGTH B A 8; INPUT A 1 B 2;", "12\n", Recodes::Setup);
-    assert!(g.warnings.iter().any(|w| w.1.contains("SAS orders the columns as LENGTH names them")), "{:?}", g.warnings);
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS orders the columns as they are first named")), "{:?}", g.warnings);
     // In INPUT's order, or after INPUT, as CDC's are, it says nothing.
     for setup in ["DATA; LENGTH A B 8; INPUT A 1 B 2;", "DATA; INPUT A 1 B 2; LENGTH B A 8 DEFAULT=4;", "DATA; INPUT A 1 @; LENGTH B 3; INPUT B 2;"] {
         let g = read(setup, "12\n", Recodes::Setup);
@@ -2186,4 +2188,126 @@ fn a_format_defined_in_two_libraries_warns() {
     // One library, or a VALUE given again in it, says nothing.
     let g = read("PROC FORMAT; VALUE f 1='a'; RUN; PROC FORMAT LIB=work; VALUE f 1='b'; RUN; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_short_record_deleted_after_its_fields_are_read_warns() {
+    // SAS's FLOWOVER reads X of the first record from the second line, and
+    // that observation is deleted; here the short line was deleted alone,
+    // and the second read as its own record, without a word.
+    let g = read("DATA; INFILE f NOPAD FLOWOVER; INPUT ID 1 X 2; IF ID=1 THEN DELETE;", "1\n23\n45\n", Recodes::Setup);
+    assert_eq!(g.kinds(), [WarningKind::ShortRecords]);
+    assert!(g.warnings[0].1.starts_with("1 records are shorter than the columns INPUT reads from them, up to column 2;"), "{:?}", g.warnings);
+    // A record deleted before INPUT reads past its end is not short:
+    // type-1 records here hold only their type.
+    let g = read("DATA; INPUT T 1 @; IF T=1 THEN DELETE; ELSE INPUT X 2-5;", "1\n21234\n", Recodes::Setup);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
+    assert_eq!(g.nums("X"), [Ok(1234.0)]);
+    // The columns read before the DELETE count, not where a variable is
+    // read last.
+    let g = read("DATA; INPUT ID 1 X 2 @; IF ID=1 THEN DELETE; ELSE INPUT X 2-5;", "12\n21234\n", Recodes::Setup);
+    assert!(!g.kinds().contains(&WarningKind::ShortRecords), "{:?}", g.warnings);
+    let g = read("DATA; INPUT ID 1 X 2-5 @; IF ID=1 THEN DELETE; ELSE INPUT X 2;", "12\n22\n", Recodes::Setup);
+    let short: Vec<_> = g.warnings.iter().filter(|w| w.0 == WarningKind::ShortRecords).collect();
+    assert!(short.len() == 1 && short[0].1.starts_with("1 records are shorter than the columns INPUT reads from them, up to column 5;"), "{:?}", g.warnings);
+}
+
+#[test]
+fn infile_expandtabs_warns() {
+    // SAS expands the tab to column 9, so X is A; here it is one byte.
+    let g = read("DATA; INFILE f EXPANDTABS; INPUT X $ 9;", "\tABCDEFGHZ\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("INFILE's EXPANDTABS is ignored")), "{:?}", g.warnings);
+}
+
+#[test]
+fn a_format_before_input_warns_of_columns_sas_would_add_or_move() {
+    // SAS makes B and C columns at the FORMAT, so the columns are B, C, A.
+    let g = read("DATA; FORMAT B C 8.; INPUT A 1 B 2;", "12\n", Recodes::Setup);
+    assert_eq!(g.names, ["A", "B"]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("FORMAT names C, which INPUT does not define")), "{:?}", g.warnings);
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS orders the columns as they are first named")), "{:?}", g.warnings);
+    // In INPUT's order, after INPUT, or outside the step, nothing is said.
+    for setup in [
+        "DATA; FORMAT A B 8.; INPUT A 1 B 2;",
+        "DATA; INPUT A 1 B 2; FORMAT B A 8.;",
+        "DATA; FORMAT _ALL_; INPUT A 1 B 2;",
+        "DATA; INPUT A 1 B 2; RUN; PROC FORMAT; VALUE f 1='one'; RUN; FORMAT B f.;",
+    ] {
+        let g = read(setup, "12\n", Recodes::Setup);
+        assert!(g.warnings.is_empty(), "{setup}: {:?}", g.warnings);
+    }
+}
+
+#[test]
+fn a_number_that_a_short_length_would_round_warns() {
+    // SAS stores 8193 in 3 bytes as 8192.
+    let g = read("DATA; LENGTH X 3; INPUT X 1-4;", "8193\n8192\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(8193.0), Ok(8192.0)]);
+    assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes LENGTH gives")), "{:?}", g.warnings);
+    // Also in a LENGTH that gives a string's length too.
+    for setup in ["DATA; INPUT S $ 5 X 1-4; LENGTH S $ 2 X 3;", "DATA; INPUT S $ 5 X 1-4; LENGTH S $ 2 DEFAULT=3;"] {
+        let g = read(setup, "8193a\n", Recodes::Setup);
+        assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes")), "{setup}: {:?}", g.warnings);
+    }
+    let g = read("DATA; INPUT X 1-4; LENGTH DEFAULT=3;", "8193\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("X: 1 values need more than the 3 bytes")), "{:?}", g.warnings);
+    // Values that fit, as CDC's codes do, say nothing.
+    for setup in ["DATA; INPUT X 1-4; LENGTH X 3;", "DATA; INPUT X 1-4; LENGTH X 8;", "DATA; INPUT X 1-4;"] {
+        let g = read(setup, "8192\n  12\n   .\n", Recodes::Setup);
+        assert!(g.warnings.is_empty(), "{setup}: {:?}", g.warnings);
+    }
+}
+
+#[test]
+fn texts_are_compared_padded_with_blanks() {
+    // SAS pads 'A' to 'A ', and U+0001 is below a blank.
+    let g = read("DATA; INPUT S $ 1-2 X 3; IF S > 'A' THEN X = 9;", "A\x011\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    let g = read("DATA; INPUT S $ 1-2 X 3; IF S < 'A' THEN X = 9;", "A\x011\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(9.0)]);
+    let g = read("DATA; INPUT S $ 1 X 2; IF S > 'A  B' THEN X = 9;", "A1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(1.0)]);
+    let g = read("DATA; INPUT S $ 1 X 2; IF S = 'A   ' THEN X = 9;", "A1\n", Recodes::Setup);
+    assert_eq!(g.nums("X"), [Ok(9.0)]);
+}
+
+#[test]
+fn comparing_with_a_text_of_long_blank_runs_is_counted() {
+    // A field shorter than the text is compared with blanks to the
+    // text's next non-blank.
+    let text = format!("A{}B", " ".repeat(1 << 20));
+    let e = err(&format!("DATA; INPUT S $ 1 X 2; IF S = '{text}' THEN X = 9;"), &"A1\n".repeat(300));
+    assert!(e.contains("would take more than"), "{e}");
+}
+
+#[test]
+fn a_macro_reference_in_double_quotes_warns() {
+    // SAS resolves %upcase(yes) to YES.
+    let g = read("DATA; INPUT X 1; LABEL X=\"%upcase(yes)\";", "1\n", Recodes::Setup);
+    assert_eq!(g.label("X"), "%upcase(yes)");
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS would resolve")), "{:?}", g.warnings);
+    let g = read("PROC FORMAT; VALUE f 1=\"&x\"; RUN; DATA; INPUT X 1; FORMAT X f.;", "1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS would resolve")), "{:?}", g.warnings);
+    let g = read("DATA; INPUT S $ 1 X 2; IF S = \"&a\" THEN X = 9;", "a1\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("SAS would resolve")), "{:?}", g.warnings);
+    // Single quotes, and a % or & not before a name, are read as written.
+    for setup in ["DATA; INPUT X 1; LABEL X='%upcase(yes)';", "DATA; INPUT X 1; LABEL X=\"50 % & more\";"] {
+        let g = read(setup, "1\n", Recodes::Setup);
+        assert!(g.warnings.is_empty(), "{setup}: {:?}", g.warnings);
+    }
+}
+
+#[test]
+fn a_blank_label_takes_the_label_away() {
+    let g = read("DATA; INPUT X 1; LABEL X='old'; LABEL X=' ';", "1\n", Recodes::Setup);
+    assert_eq!(g.label("X"), "");
+}
+
+#[test]
+fn input_of_an_automatic_variable_warns() {
+    // SAS does not write _N_ or _ERROR_ to the data set.
+    for setup in ["DATA; INPUT _N_ 1 X 2;", "DATA; INPUT _error_ 1 X 2;"] {
+        let g = read(setup, "12\n", Recodes::Setup);
+        assert!(g.warnings.iter().any(|w| w.1.contains("an automatic variable")), "{setup}: {:?}", g.warnings);
+    }
 }

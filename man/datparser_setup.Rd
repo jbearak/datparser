@@ -25,7 +25,7 @@ says otherwise) and what makes it stop with an error.
 \item{\verb{FORMAT X Y name. ...;}}{Gives \code{X} and \code{Y} the value labels of \verb{VALUE name}. A width after the name, as in \code{name8.}, is allowed. SAS formats such as \code{8.2} and \verb{$20.}, and formats no \code{VALUE} defines, add no labels. The last \code{FORMAT} to name a variable decides, as in SAS: a later SAS format, or the name with no format (\verb{FORMAT X;}), takes the labels away. \verb{_ALL_}, \verb{_NUMERIC_} and \verb{_CHARACTER_} stand for every variable, every numeric one and every string one, so \verb{FORMAT _ALL_;} takes every variable's labels away.}
 \item{\code{RUN}, \code{QUIT}}{End a \code{PROC} step, without a warning. They do not end the data step. \verb{RUN CANCEL;} is read as \code{RUN;}, with a warning: the step is still read.}
 \item{\code{LIBNAME}, \code{OPTIONS}, \code{TITLE}, \code{FILENAME}}{Ignored, without a warning; a \code{FILENAME} with \code{RECFM} or \code{LRECL} gets a warning, as records are read as \code{INFILE} gives them.}
-\item{\verb{LENGTH X 8;}}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning.}
+\item{\verb{LENGTH X 8;}}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A value that needs more bytes than it gives, which SAS would store less precisely, is warned about. A string's \code{LENGTH} (\verb{LENGTH S $ 5}) is skipped with a warning.}
 }
 
 A condition compares an \code{INPUT} variable with a number, a quoted

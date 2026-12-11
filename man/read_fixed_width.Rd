@@ -123,7 +123,8 @@ Statements the reader does not run (other data-step code, ranges in
 \code{datparser_fixed_width_warning} (and \code{datakit_fixed_width_warning},
 its class before datparser); the tibble's \code{warnings} attribute
 lists them all (\link{datparser_conditions}). A \code{LENGTH} statement for numbers, which sets only
-how SAS stores them, is skipped without one. A variable label with
+how SAS stores them, is skipped without one, unless a value read
+needs more bytes than it gives. A variable label with
 stray quotes inside it, such as
 \verb{X = "WHETHER " SAME AS LAST MONTH" WAS ANSWERED"} in CDC's
 2011-2013 to 2015-2017 setups, is read from its first quote to its
