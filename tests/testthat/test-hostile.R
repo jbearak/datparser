@@ -442,6 +442,9 @@ test_that("a lone . in a string field that an IF compares warns, and is kept as 
   # A comparison that a blank and `.` both fail, or a `.` no IF compares, is quiet.
   f <- hostile_files("DATA; INPUT S $ 1; IF S='A' THEN DELETE;", c(".", "A"))
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  # A column INPUT() makes from the variable counts as reading it.
+  f <- hostile_files("DATA; INPUT S $ 1; IF S=' ' THEN S='7'; X=INPUT(S,1.);", c(".", "1"))
+  expect_warning(read_fixed_width(f[["data"]], f[["setup"]], col_select = "X"), "lone `.`", class = "datparser_fixed_width_warning")
   f <- hostile_files("DATA; INPUT S $ 1 T $ 2; IF T=' ' THEN DELETE;", c(".A", "AB"))
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
 })
@@ -451,6 +454,8 @@ test_that("a format with decimals keeps the setup's value labels", {
   f <- hostile_files(setup, "1")
   expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
   # A SAS format with decimals stays quiet, and takes earlier labels away.
+  f <- hostile_files("DATA; INPUT X 1; PROC FORMAT; RUN; FORMAT OTHER COMMA8.2;", "1")
+  expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
   setup <- c("PROC FORMAT; VALUE flag 1='Yes'; RUN;", "DATA; INPUT X 1; FORMAT X flag.; FORMAT X COMMA8.2;")
   f <- hostile_files(setup, "1")
   expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
@@ -478,6 +483,8 @@ test_that("a numeric LENGTH before a string INPUT, and INPUT() widths outside 1 
   # Another DATA step's LENGTH is another data set's.
   f <- hostile_files("DATA first; LENGTH S 8; RUN; DATA second; INPUT S $ 1;", "A")
   expect_identical(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))$S, "A")
+  f <- hostile_files("DATA first; INPUT S $ 1; DATA second; LENGTH S 8; INPUT S $ 1;", "A")
+  expect_error(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]])), "LENGTH gives S the length of a number")
   f <- hostile_files("DATA; INPUT S $ 1; LENGTH S 8;", "A")
   expect_identical(suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))$S, "A")
   for (w in c("0", "33", "18446744073709551616")) {

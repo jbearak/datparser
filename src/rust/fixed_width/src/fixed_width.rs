@@ -435,7 +435,14 @@ impl<'d> FixedWidth<'d> {
         // blank, so its rows or values may differ.
         // Those of the columns asked for, and of every record selection.
         let mut dot_vars = Vec::new();
-        let sets = program.steps.iter().zip(&wanted).filter(|(_, &w)| w).flat_map(|(s, _)| s).filter_map(|s| match s {
+        // A column `INPUT(S, w.)` makes reads `S`.
+        let mut needed = wanted.clone();
+        for v in program.layout.vars.iter().zip(&wanted).filter(|(_, &w)| w).map(|(v, _)| v) {
+            if let Some((src, _)) = v.from {
+                needed[src] = true;
+            }
+        }
+        let sets = program.steps.iter().zip(&needed).filter(|(_, &w)| w).flat_map(|(s, _)| s).filter_map(|s| match s {
             Step::Set { cond, .. } => Some(cond),
             Step::Recode(_) => None,
         });
@@ -1735,6 +1742,8 @@ fn parse_setup(
     // INPUT defines them, in lower case, and where: SAS makes each a
     // number, and an INPUT reading it as a string is an error there.
     let mut step_numbers: HashMap<String, Loc> = HashMap::new();
+    // The names this DATA step's INPUT read, in lower case.
+    let mut step_read: HashSet<String> = HashSet::new();
     // Whether such a LENGTH names a list such as `S1-S3`, whose names
     // are not all in `text_lengths`.
     let mut text_length_lists = false;
@@ -1872,7 +1881,7 @@ fn parse_setup(
                 if in_data {
                     let from = lengths.len();
                     length_names(st, &layout, &mut lengths);
-                    number_lengths(st, &layout, &mut step_numbers);
+                    number_lengths(st, &step_read, &mut step_numbers);
                     for n in &lengths[from..] {
                         let lower = n.1.to_ascii_lowercase();
                         label_only.remove(&lower);
@@ -1996,6 +2005,7 @@ fn parse_setup(
                 text_lengths = HashSet::new();
                 text_length_lists = false;
                 step_numbers = HashMap::new();
+                step_read = HashSet::new();
                 step_input = false;
                 continue;
             }
@@ -2043,9 +2053,8 @@ fn parse_setup(
                     warn_unheld(st, warnings);
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
-                let from = layout.vars.len();
                 parse_input(st, &st.toks[1..], &mut layout, &mut duplicates, &mut seen)?;
-                number_as_text(&layout, from, &step_numbers)?;
+                number_as_text(&st.toks[1..], &layout, &step_numbers, &mut step_read)?;
                 saw_input = true;
                 step_input = true;
             }
@@ -2054,9 +2063,8 @@ fn parse_setup(
                     warn_unheld(st, warnings);
                 }
                 held = st.toks.last().is_some_and(|t| t.is_sym("@"));
-                let from = layout.vars.len();
                 parse_input(st, &st.toks[2..], &mut layout, &mut duplicates, &mut seen)?;
-                number_as_text(&layout, from, &step_numbers)?;
+                number_as_text(&st.toks[2..], &layout, &step_numbers, &mut step_read)?;
                 step_input = true;
             }
             // Read once every INPUT is: telling a label with stray quotes
@@ -2087,7 +2095,7 @@ fn parse_setup(
             "LENGTH" => {
                 // The names it declares: not `LENGTH`, nor `DEFAULT=`.
                 text_length_lists |= st.toks.iter().any(|t| t.is_sym("-") || t.is_sym("--"));
-                number_lengths(st, &layout, &mut step_numbers);
+                number_lengths(st, &step_read, &mut step_numbers);
                 for (i, t) in st.toks.iter().enumerate().skip(1) {
                     if let Tok::Word(w) = t {
                         if !st.toks.get(i + 1).is_some_and(|x| x.is_sym("=")) {
@@ -2104,7 +2112,7 @@ fn parse_setup(
                 // In the step, FORMAT makes a column of a name not yet
                 // defined, as LENGTH does.
                 if in_data {
-                    for ((loc, name, _, _), &is_text) in formats[from..].iter().zip(&text) {
+                    for ((loc, name, ..), &is_text) in formats[from..].iter().zip(&text) {
                         let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| name.eq_ignore_ascii_case(l));
                         let lower = name.to_ascii_lowercase();
                         if list || layout.find(name).is_some() {
@@ -2209,16 +2217,21 @@ fn parse_setup(
     // Per variable a FORMAT named, the first such pair: that defines it
     // for the lists after it.
     let mut format_at: HashMap<usize, usize> = HashMap::new();
-    for (i, (_, name, _, _)) in formats.iter().enumerate() {
+    for (i, (_, name, ..)) in formats.iter().enumerate() {
         if let Some(k) = layout.find(name) {
             format_at.entry(k).or_insert(i);
         }
     }
-    for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
+    for (at, (loc, name, mut fmt, (defined, named), decimal)) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
         if let Some(f) = fmt.as_mut().filter(|f| !layout.formats.contains_key(f.as_str())) {
             f.truncate(f.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+        }
+        // One with decimals that no VALUE defines is a SAS format, such as
+        // `COMMA8.2`, which gives no format.
+        if decimal && fmt.as_ref().is_some_and(|f| !layout.formats.contains_key(f.as_str())) {
+            fmt = None;
         }
         // SAS's lists of every variable, or every numeric or string one:
         // `FORMAT _ALL_;` takes every variable's labels away.
@@ -3120,12 +3133,13 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
     let mut text = Vec::new();
     format_pairs(st, |n, f| {
         text.push(matches!(f, Pair::Text));
+        let decimal = matches!(f, Pair::Decimal(_));
         let f = match f {
             // `yn8.2` is `yn`'s labels, as `yn8.` is.
             Pair::Value(f) | Pair::Decimal(f) => Some(f.to_ascii_lowercase()),
             Pair::Other | Pair::Text | Pair::None => None,
         };
-        out.push((st.loc, n.to_string(), f, defined))
+        out.push((st.loc, n.to_string(), f, defined, decimal))
     })?;
     Ok(text)
 }
@@ -3136,8 +3150,9 @@ fn parse_format(st: &Statement, defined: (usize, usize), out: &mut Vec<FormatPai
 type Named = (Loc, String, usize, &'static str);
 
 /// A `FORMAT` pair: where, the name, its format, and the variables
-/// defined before it (by INPUT, and by the `LENGTH` names before it).
-type FormatPair = (Loc, String, Option<String>, (usize, usize));
+/// defined before it (by INPUT, and by the `LENGTH` names before it), and
+/// whether the format has decimals.
+type FormatPair = (Loc, String, Option<String>, (usize, usize), bool);
 
 /// The names a numeric `LENGTH name ... n ...` gives that no variable has
 /// yet, each with the number of variables defined: SAS makes each a
@@ -3156,8 +3171,8 @@ fn length_names(st: &Statement, layout: &Layout, out: &mut Vec<Named>) {
 }
 
 /// Add to `out` the names `LENGTH` gives a number's length, `S 8` in
-/// `LENGTH R $ 1 S 8`, that no variable has yet.
-fn number_lengths(st: &Statement, layout: &Layout, out: &mut HashMap<String, Loc>) {
+/// `LENGTH R $ 1 S 8`, that this step's INPUT has not read (`read`).
+fn number_lengths(st: &Statement, read: &HashSet<String>, out: &mut HashMap<String, Loc>) {
     let t = &st.toks;
     let (mut names, mut text) = (Vec::new(), false);
     let mut i = 1;
@@ -3168,8 +3183,8 @@ fn number_lengths(st: &Statement, layout: &Layout, out: &mut HashMap<String, Loc
             Tok::Word(w) => names.push(w),
             Tok::Sym(x) if x == "$" => text = true,
             Tok::Num(_) => {
-                for n in names.drain(..).filter(|n| !text && layout.find(n).is_none()) {
-                    out.entry(n.to_ascii_lowercase()).or_insert(st.loc);
+                for n in names.drain(..).map(|n| n.to_ascii_lowercase()).filter(|n| !text && !read.contains(n)) {
+                    out.entry(n).or_insert(st.loc);
                 }
                 text = false;
             }
@@ -3179,13 +3194,18 @@ fn number_lengths(st: &Statement, layout: &Layout, out: &mut HashMap<String, Loc
     }
 }
 
-/// Fails if `INPUT` read as a string a variable from `from` on that this
-/// step's `LENGTH` gave a number's length.
-fn number_as_text(layout: &Layout, from: usize, numbers: &HashMap<String, Loc>) -> Result<()> {
-    for v in layout.vars[from..].iter().filter(|v| v.is_str) {
-        if let Some(loc) = numbers.get(&v.name.to_ascii_lowercase()) {
-            return Err(Error::invalid(format!("setup {loc}: LENGTH gives {} the length of a number, and INPUT reads it as a string", v.name)));
+/// Fails if the `INPUT` of `t` read as a string a name that this step's
+/// `LENGTH` gave a number's length; adds the names it read to `read`.
+fn number_as_text(t: &[Tok], layout: &Layout, numbers: &HashMap<String, Loc>, read: &mut HashSet<String>) -> Result<()> {
+    // Column input: every word is a name.
+    for name in t.iter().filter_map(|x| if let Tok::Word(w) = x { Some(w) } else { None }) {
+        let lower = name.to_ascii_lowercase();
+        if let (Some(loc), Some(k)) = (numbers.get(&lower), layout.find(name)) {
+            if layout.vars[k].is_str {
+                return Err(Error::invalid(format!("setup {loc}: LENGTH gives {name} the length of a number, and INPUT reads it as a string")));
+            }
         }
+        read.insert(lower);
     }
     Ok(())
 }
