@@ -758,15 +758,22 @@ impl Tok {
     /// [`Tok::show`] cut to 80 characters, for a message: a token may be
     /// megabytes long, and copying it whole into an error could abort.
     fn shown(&self) -> String {
-        let (quote, text) = match self {
-            Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => ("", s.as_str()),
-            Tok::Str(s) => ("'", s.as_str()),
-            Tok::Missing(_) => return self.show(),
-        };
-        let mut chars = text.chars();
-        let head: String = chars.by_ref().take(80).collect();
-        let more = if chars.next().is_some() { "..." } else { "" };
-        format!("{quote}{head}{more}{quote}")
+        match self {
+            Tok::Word(s) | Tok::Num(s) | Tok::Sym(s) => excerpt(s),
+            Tok::Str(s) => format!("'{}'", excerpt(s)),
+            Tok::Missing(_) => self.show(),
+        }
+    }
+}
+
+/// `s` cut to 80 characters, with `...` if it was cut, for a message.
+fn excerpt(s: &str) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        head + "..."
+    } else {
+        head
     }
 }
 
@@ -1097,6 +1104,9 @@ fn comment_unit(src: &str, start: usize, end: usize, file: Option<usize>, line: 
                         toks.push(tok);
                         i = next;
                     }
+                    // Running out of memory is an error, not a piece
+                    // that is not code.
+                    Err(e) if e.message == NO_ROOM => return Err(e),
                     Err(_) => {
                         ok = false;
                         break;
@@ -1233,7 +1243,7 @@ fn token(b: &[u8], i: usize, loc: Loc) -> Result<(Tok, usize)> {
         }
         // The source is valid UTF-8 and quotes are ASCII, so this is too,
         // and is moved, not copied.
-        let s = String::from_utf8(s).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        let s = String::from_utf8(s).expect("a quoted string of UTF-8 text is UTF-8");
         return Ok((Tok::Str(s), j + 1));
     }
     if c.is_ascii_alphabetic() || c == b'_' {
@@ -2524,8 +2534,9 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
         // SAS reads the next INPUT's values from the file this one names.
         if name != layout.infile_name {
             return Err(st.error(&format!(
-                "this INFILE names {name}, and an earlier INFILE {}; one data file is read",
-                layout.infile_name
+                "this INFILE names {}, and an earlier INFILE {}; one data file is read",
+                excerpt(&name),
+                excerpt(&layout.infile_name)
             )));
         }
         if (fixed, lrecl) != (layout.fixed, layout.lrecl) {
@@ -3628,12 +3639,16 @@ impl Program {
     }
 
     /// The first `IF ... THEN DELETE` that drops a record, if any, and
-    /// whether a comparison that decided it read a field that is not a
+    /// whether a comparison of that statement read a field that is not a
     /// number.
     fn dropped_by(&self, data: &[u8], rec: &Rec) -> (Option<usize>, bool) {
-        let mut bad = false;
-        let i = self.layout.deletes.iter().position(|c| self.test_reading(data, rec, c, None, &mut bad));
-        (i, bad)
+        for (i, c) in self.layout.deletes.iter().enumerate() {
+            let mut bad = false;
+            if self.test_reading(data, rec, c, None, &mut bad) {
+                return (Some(i), bad);
+            }
+        }
+        (None, false)
     }
 
     /// The raw value of variable `k`: its field, or its `INPUT(...)`;

@@ -200,3 +200,17 @@ fn an_error_shows_a_long_quoted_token_without_copying_it() {
     let e = parse_under(n + 1, &[&setup], false).err().expect("an error");
     assert!(e.contains("LABEL: expected a name, not 'aaaa") && e.ends_with("...'") && e.len() < 200, "{}", &e[..e.len().min(200)]);
 }
+
+#[test]
+fn a_commented_recode_too_large_for_memory_is_an_error() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // A commented recode whose quoted text did not fit was taken for
+    // prose, and the recode skipped without a word.
+    let n = 8 << 20;
+    let setup = format!("DATA; INPUT S $ 1 X 2; /* IF S = '{}' THEN X = .; */", "a".repeat(n));
+    CAP.store(4 << 20, SeqCst);
+    let r = FixedWidthSetup::parse_with(&[setup.as_bytes()], false, true);
+    CAP.store(usize::MAX, SeqCst);
+    let e = r.err().expect("an error").message;
+    assert!(e.contains("do not fit in memory"), "{e}");
+}

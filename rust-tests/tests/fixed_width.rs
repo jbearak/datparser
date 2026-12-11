@@ -433,6 +433,10 @@ fn fields_that_are_not_numbers() {
     assert_eq!(g.nums("X"), [Ok(1.0)]);
     assert_eq!(g.kinds(), [WarningKind::NotANumber], "{:?}", g.warnings);
     assert!(g.warnings[0].1.contains("1 records were deleted") && g.warnings[0].1.contains("record 1 of"), "{:?}", g.warnings);
+    // Only the statement that deleted the record counts: here it read Y.
+    let g = read("DATA; INPUT X 1 Y 2; IF X = 1 THEN DELETE; IF Y = 1 THEN DELETE;", "?1\n22\n", Recodes::Setup);
+    assert_eq!(g.nums("Y"), [Ok(2.0)]);
+    assert!(g.warnings.is_empty(), "{:?}", g.warnings);
     // A `.` in the data is a number's missing value, not a bad field.
     let g = read("DATA; INPUT X 1; IF X = . THEN DELETE;", ".\n1\n", Recodes::Setup);
     assert!(g.warnings.is_empty(), "{:?}", g.warnings);
@@ -2199,6 +2203,10 @@ fn a_second_infile_naming_another_file_is_an_error() {
     assert!(e.contains("one data file is read"), "{e}");
     let g = read("DATA; INFILE src; INPUT A 1 @; INFILE SRC; INPUT B 2;", "34\n", Recodes::Setup);
     assert_eq!(g.nums("B"), [Ok(4.0)]);
+    // Long names are cut in the message, not copied whole.
+    let (a, b) = ("a".repeat(100_000), "b".repeat(100_000));
+    let e = err(&format!("DATA; INFILE '{a}'; INPUT A 1 @; INFILE '{b}'; INPUT B 1;"), "3\n");
+    assert!(e.contains("one data file is read") && e.contains("aaa...") && e.contains("bbb...") && e.len() < 400, "{}", &e[..e.len().min(400)]);
 }
 
 #[test]
