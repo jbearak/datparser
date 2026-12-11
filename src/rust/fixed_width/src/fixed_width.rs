@@ -1289,18 +1289,16 @@ fn commented_format(body: &str) -> Result<bool> {
             // setup's: prose such as `FORMAT X f. is an example;` leaves
             // names without one.
             // One with no `yn.` is read only if it names what INPUT defines
-            // (see `parse_setup`): a name or format too long for SAS there
-            // is prose, not an error.
-            let (mut any, mut value, mut bare, mut long) = (false, false, false, false);
-            format_pairs(format, |n, f| {
-                long |= n.len() > MAX_NAME;
-                match f {
-                    Pair::Value(_) => (any, value) = (true, true),
-                    // `yn8.2` may be the setup's too: see [`decimal_comment`].
-                    Pair::Decimal(f) => (any, long) = (true, long || f.len() > MAX_NAME),
-                    Pair::Other(_) | Pair::Text => {}
-                    Pair::None => bare = true,
-                }
+            // (see `parse_setup`): a word too long for a SAS name there is
+            // prose, not an error.
+            let long = format.toks.iter().any(|t| matches!(t, Tok::Word(w) if w.len() > MAX_NAME));
+            let (mut any, mut value, mut bare) = (false, false, false);
+            format_pairs(format, |_, f| match f {
+                Pair::Value(_) => (any, value) = (true, true),
+                // `yn8.2` may be the setup's too: see [`decimal_comment`].
+                Pair::Decimal(_) => any = true,
+                Pair::Other(_) | Pair::Text => {}
+                Pair::None => bare = true,
             })
             .is_ok()
                 && any

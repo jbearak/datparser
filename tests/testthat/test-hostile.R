@@ -507,7 +507,9 @@ test_that("a format with decimals keeps the setup's value labels", {
   # Prose naming words no INPUT defines stays a comment: X was labelled,
   # and a word too long for a SAS name stopped the read.
   for (prose in c("added in 2020", "added in SAS 9.4", "explained in extraordinarilylongunrecognizedname 2020",
-                    "superseded by extraordinarilylongunrecognizedname8.2")) {
+                    "superseded by extraordinarilylongunrecognizedname8.2",
+                    "Y $extraordinarilylongunrecognizedname.",
+                    "extraordinarilylongunrecognizedname8.2")) {
     f <- hostile_files(c(fmt, paste("DATA; INPUT X 1; /* FORMAT X flag8.2 was", prose, "; */")), "1")
     expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
     expect_null(attr(df$X, "labels"))
