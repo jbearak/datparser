@@ -1288,8 +1288,8 @@ fn commented_format(body: &str) -> Result<bool> {
             // Every name is given a format, and one a format of the
             // setup's: prose such as `FORMAT X f. is an example;` leaves
             // names without one.
-            // One with no `yn.` is read only if it names what INPUT defines
-            // (see `parse_setup`): a word too long for a SAS name there is
+            // One with no `yn.` is read only if it names variables already
+            // defined (see `parse_setup`): a word too long for a SAS name there is
             // prose, not an error.
             let long = format.toks.iter().any(|t| matches!(t, Tok::Word(w) if w.len() > MAX_NAME));
             let (mut any, mut value, mut bare) = (false, false, false);
@@ -2062,8 +2062,8 @@ fn parse_setup(
             _ => {}
         }
         // A commented FORMAT read for its decimal formats stays a comment
-        // if none of them is the setup's, or if it names what no INPUT
-        // before it defines: prose such as `X yn8.2 was added in SAS 9.4`.
+        // if none of them is the setup's, or if it names a variable not
+        // yet defined: prose such as `X yn8.2 was added in SAS 9.4`.
         if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
             let (mut any, mut unknown) = (false, false);
             format_pairs(st, |n, f| {
@@ -3175,7 +3175,7 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
 /// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that
 /// also gives another format, `/* FORMAT X yn8.2 Y 8.; */`, is read
 /// whole, as `/* FORMAT X yn8. Y 8.; */` is. Either kind stays a
-/// comment if it names a variable no `INPUT` before it defines.
+/// comment if it names a variable not yet defined.
 fn decimal_comment(st: &Statement) -> bool {
     let mut other = false;
     st.comment.is_some() && format_pairs(st, |_, f| other |= !matches!(f, Pair::Decimal(_) | Pair::Other(true))).is_ok() && !other
