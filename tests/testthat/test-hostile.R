@@ -576,13 +576,14 @@ test_that("prose in a commented PROC FORMAT or FORMAT, and a name not yet define
   expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Yes = 1))
   # A PROC FORMAT header of prose.
   live <- "PROC FORMAT; VALUE flag 1='Current'; RUN;"
-  for (header in c("PROC FORMAT is shown here for reference", "PROC FORMAT MAXLABLEN=40 (shown here for reference)")) {
+  for (header in c("PROC FORMAT is shown here for reference", "PROC FORMAT MAXLABLEN=40 (shown here for reference)",
+                   "PROC FORMAT CNTLOUT=work.f (shown here for reference)", "PROC FORMAT MAXLABLEN=obsolete")) {
     f <- hostile_files(c(live, sprintf("/* %s; VALUE flag 1='Retired'; RUN; */", header), "DATA; INPUT X 1; FORMAT X flag.;"), "1")
     expect_identical(attr(read_fixed_width(f[["data"]], f[["setup"]])$X, "labels"), c(Current = 1))
   }
   # Its options are still read.
   for (header in c("PROC FORMAT", "proc format library=x", "PROC FORMAT LIB=w.c", "PROC FORMAT LIBRARY='c:\\f' CNTLOUT=a.b FMTLIB",
-                   "PROC FORMAT NOREPLACE PAGE MAXLABLEN=40")) {
+                   "PROC FORMAT NOREPLACE PAGE MAXLABLEN=40", "PROC FORMAT CNTLOUT=work.f(keep=label start)")) {
     f <- hostile_files(c(live, sprintf("/* %s; VALUE flag 1='Retired'; RUN; */", header), "DATA; INPUT X 1; FORMAT X flag.;"), "1")
     # A second library warns that the last definition is used.
     df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))

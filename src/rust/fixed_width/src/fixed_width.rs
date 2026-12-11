@@ -1332,8 +1332,14 @@ fn format_options(t: &[Tok]) -> bool {
             return false;
         }
         let data_set = t[i].is_word("CNTLIN") || t[i].is_word("CNTLOUT");
+        let number = t[i].is_word("MAXLABLEN") || t[i].is_word("MAXSELEN");
         i += 2;
-        if !matches!(t.get(i), Some(Tok::Word(_) | Tok::Str(_) | Tok::Num(_))) {
+        let fits = match t.get(i) {
+            Some(Tok::Num(_)) => true,
+            Some(Tok::Word(_) | Tok::Str(_)) => !number,
+            _ => false,
+        };
+        if !fits {
             return false;
         }
         i += 1;
@@ -1343,8 +1349,11 @@ fn format_options(t: &[Tok]) -> bool {
             (Some(Tok::Missing(c)), _) if *c != SYSTEM => i += 1,
             _ => {}
         }
-        // A data set's options, `CNTLIN=f(WHERE=(...))`.
+        // A data set's options, `CNTLIN=f(WHERE=(...))`, each `name=`.
         if data_set && t.get(i).is_some_and(|x| x.is_sym("(")) {
+            if !(matches!(t.get(i + 1), Some(Tok::Word(_))) && t.get(i + 2).is_some_and(|x| x.is_sym("="))) {
+                return false;
+            }
             let mut depth = 0usize;
             while i < t.len() {
                 if t[i].is_sym("(") {
