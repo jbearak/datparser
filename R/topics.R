@@ -19,7 +19,7 @@
 #' \item{`FORMAT X Y name. ...;`}{Gives `X` and `Y` the value labels of `VALUE name`. A width after the name, as in `name8.`, is allowed. SAS formats such as `8.2` and `$20.`, and formats no `VALUE` defines, add no labels. The last `FORMAT` to name a variable decides, as in SAS: a later SAS format, or the name with no format (`FORMAT X;`), takes the labels away. `_ALL_`, `_NUMERIC_` and `_CHARACTER_` stand for every variable, every numeric one and every string one, so `FORMAT _ALL_;` takes every variable's labels away.}
 #' \item{`RUN`, `QUIT`}{End a `PROC` step, without a warning. They do not end the data step. `RUN CANCEL;` is read as `RUN;`, with a warning: the step is still read.}
 #' \item{`LIBNAME`, `OPTIONS`, `TITLE`, `FILENAME`}{Ignored, without a warning; a `FILENAME` with `RECFM` or `LRECL` gets a warning, as records are read as `INFILE` gives them.}
-#' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A value that needs more bytes than it gives, which SAS would store less precisely, is warned about. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
+#' \item{`LENGTH X 8;`}{Ignored, without a warning, for numbers: it sets only how SAS stores them. A value that needs more bytes than it gives, which SAS would store less precisely, is warned about. A list such as `LENGTH X1-X3 3;` gives its length only to the names written, with a warning. A string's `LENGTH` (`LENGTH S $ 5`) is skipped with a warning.}
 #' }
 #'
 #' A condition compares an `INPUT` variable with a number, a quoted

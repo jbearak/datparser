@@ -129,4 +129,15 @@ fn a_string_too_large_for_memory_is_an_error() {
     CAP.store(usize::MAX, SeqCst);
     let e = r.err().expect("an error").message;
     assert!(e.contains("data line 1: a string of 8388608 bytes does not fit in memory"), "{e}");
+    // A field of Windows-1252 text asks for what it decodes to: 1 MiB
+    // of é (0xE9) is 2 MiB of UTF-8, and fits under a cap of 2 MiB.
+    let n = 1 << 20;
+    let parsed = FixedWidthSetup::parse(&[format!("DATA; INPUT S $ 1-{n};").as_bytes()], false).unwrap();
+    let mut data = vec![0xe9; n];
+    data.push(b'\n');
+    CAP.store(2 << 20, SeqCst);
+    let r = FixedWidth::read(parsed, Cow::Owned(data), Recodes::Setup, None);
+    CAP.store(usize::MAX, SeqCst);
+    let (fw, _) = r.map_err(|e| e.message).unwrap();
+    assert_eq!(fw.string(0, 0).len(), 2 << 20);
 }

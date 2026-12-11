@@ -2313,6 +2313,8 @@ fn a_number_that_a_short_length_would_round_warns() {
     // A list's names between its ends are not given the length.
     let g = read("DATA; INPUT X1 1 X2 2-5 X3 6; LENGTH X1-X3 3;", "181931\n", Recodes::Setup);
     assert!(g.warnings.iter().any(|w| w.1.contains("LENGTH X1-X3")), "{:?}", g.warnings);
+    let g = read("DATA; INPUT X1 1 X2 2-5 X3 6; LENGTH X1--X3 3;", "181931\n", Recodes::Setup);
+    assert!(g.warnings.iter().any(|w| w.1.contains("LENGTH X1--X3:")), "{:?}", g.warnings);
     // Values that fit, as CDC's codes do, say nothing.
     for setup in ["DATA; INPUT X 1-4; LENGTH X 3;", "DATA; INPUT X 1-4; LENGTH X 8;", "DATA; INPUT X 1-4;"] {
         let g = read(setup, "8192\n  12\n   .\n", Recodes::Setup);

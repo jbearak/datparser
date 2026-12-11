@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
-use crate::encoding::{push_windows_1252, to_windows_1252, utf8_in_other_bytes, windows_1252};
+use crate::encoding::{push_windows_1252, to_windows_1252, utf8_in_other_bytes, windows_1252, windows_1252_len};
 use crate::error::{Error, Result};
 use crate::missing::{self, NOT_MISSING, SYSTEM, UNDERSCORE};
 use crate::types::StorageType;
@@ -277,8 +277,7 @@ fn utf8_lossy(bytes: &[u8], record: usize) -> Result<(String, bool)> {
 /// `bytes` decoded as Windows-1252, its memory asked for first, as in
 /// [`utf8_lossy`].
 fn windows_1252_field(bytes: &[u8], record: usize) -> Result<String> {
-    // Each byte is a character of at most 3 bytes in UTF-8.
-    let need = bytes.iter().map(|&b| if b < 0x80 { 1 } else { 3 }).sum();
+    let need = windows_1252_len(bytes);
     let mut s = String::new();
     s.try_reserve_exact(need).map_err(|_| no_room_for_field(need, record))?;
     push_windows_1252(bytes, &mut s);
@@ -1596,13 +1595,24 @@ fn parse_setup(
                     // Only the names written get the length, so a value
                     // of a name inside a list that SAS would store less
                     // precisely is not warned about.
-                    if let Some(w) = st.toks.windows(3).find(|w| w[1].is_sym("-") || w[1].is_sym("--")) {
+                    // `--` lexes as two `-`; only names are shown, as
+                    // they are short.
+                    let t = &st.toks;
+                    let list = (1..t.len()).find_map(|i| {
+                        let Tok::Word(a) = &t[i - 1] else { return None };
+                        if !t[i].is_sym("-") {
+                            return None;
+                        }
+                        let (sep, j) = if t.get(i + 1).is_some_and(|x| x.is_sym("-")) { ("--", i + 2) } else { ("-", i + 1) };
+                        match t.get(j) {
+                            Some(Tok::Word(b)) => Some(format!("{a}{sep}{b}")),
+                            _ => None,
+                        }
+                    });
+                    if let Some(list) = list {
                         let message = format!(
-                            "{}: LENGTH {}{}{}: the names inside the list are not given its length, so values SAS would store less precisely are not warned about",
-                            st.loc,
-                            w[0].show(),
-                            w[1].show(),
-                            w[2].show()
+                            "{}: LENGTH {list}: the names inside the list are not given its length, so values SAS would store less precisely are not warned about",
+                            st.loc
                         );
                         warn(warnings, WarningKind::SkippedStatement, message);
                     }
