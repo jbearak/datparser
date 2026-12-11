@@ -413,6 +413,16 @@ test_that("a list of files written in INFILE or FILENAME's quoted name is refuse
   # Two lists of one file each name two files.
   f <- hostile_files("DATA; INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat'); INPUT B 2;", "34")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "one data file is read")
+  # A fileref in a list is a file too, and one naming a list is its files.
+  for (setup in c("FILENAME b 'y.dat'; DATA; INFILE ('a.dat' b); INPUT X 1;",
+                  "FILENAME b 'y.dat'; FILENAME c ('a.dat' b); DATA; INFILE c; INPUT X 1;",
+                  "FILENAME b ('x.dat' 'y.dat'); FILENAME c (b); DATA; INFILE c; INPUT X 1;",
+                  "FILENAME b ('x.dat' 'y.dat'); DATA; INFILE (b); INPUT X 1;")) {
+    f <- hostile_files(setup, "1")
+    expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "a list of files")
+  }
+  f <- hostile_files("FILENAME b 'a.dat'; FILENAME c (b); DATA; INFILE c; INPUT X 1;", "1")
+  expect_identical(read_fixed_width(f[["data"]], f[["setup"]])$X, 1L)
   # A wildcard names every file that matches.
   f <- hostile_files("DATA; INFILE 'dir/*.dat'; INPUT X 1;", "1")
   expect_error(read_fixed_width(f[["data"]], f[["setup"]]), "wildcard")
@@ -479,6 +489,36 @@ test_that("a format with decimals keeps the setup's value labels", {
   # Nor is one outside the DATA step skipped with a warning.
   f <- hostile_files("PROC FORMAT; VALUE flag 1='Yes'; RUN; /* FORMAT X COMMA8.2; */ DATA; INPUT X 1;", "1")
   expect_silent(read_fixed_width(f[["data"]], f[["setup"]]))
+  # With the setup's decimal format, one that also gives a format without
+  # decimals is read whole, as the same statement uncommented is.
+  fmt <- "PROC FORMAT; VALUE flag 1='Yes'; RUN;"
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2; FORMAT Y flag.; /* FORMAT X flag8.2 Y 8.; */"), "11")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  expect_null(attr(df$Y, "labels"))
+  # One with none of the setup's formats stays a comment, as one of SAS
+  # formats alone always has.
+  for (comment in c("/* FORMAT X COMMA8.2 Y 8.; */", "/* FORMAT X 8.2 Y 8.; */")) {
+    f <- hostile_files(c(fmt, paste("DATA; INPUT X 1 Y 2; FORMAT X flag. Y flag.;", comment)), "11")
+    expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_identical(attr(df$X, "labels"), c(Yes = 1))
+    expect_identical(attr(df$Y, "labels"), c(Yes = 1))
+  }
+  # Prose naming words no INPUT defines stays a comment: X was labelled,
+  # and a word too long for a SAS name stopped the read.
+  for (prose in c("added in 2020", "added in SAS 9.4", "explained in extraordinarilylongunrecognizedname 2020",
+                    "superseded by extraordinarilylongunrecognizedname8.2",
+                    "Y $extraordinarilylongunrecognizedname.",
+                    "extraordinarilylongunrecognizedname8.2")) {
+    f <- hostile_files(c(fmt, paste("DATA; INPUT X 1; /* FORMAT X flag8.2 was", prose, "; */")), "1")
+    expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_null(attr(df$X, "labels"))
+  }
+  # A comment of decimal formats with a plain 8.2 still reads only the setup's.
+  f <- hostile_files(c(fmt, "DATA; INPUT X 1 Y 2; FORMAT Y flag.; /* FORMAT X flag8.2 Y 8.2; */"), "11")
+  expect_silent(df <- read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$X, "labels"), c(Yes = 1))
+  expect_identical(attr(df$Y, "labels"), c(Yes = 1))
 })
 
 test_that("a missing number assigned to a string is refused, and a commented one skipped", {

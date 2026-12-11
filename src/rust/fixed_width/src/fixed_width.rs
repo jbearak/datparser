@@ -845,6 +845,21 @@ fn quoted_list(s: &str) -> usize {
     n
 }
 
+/// How many files a list in parentheses names, from just inside its `(`
+/// to its `)`: each quoted name one, and each fileref, `('a.dat' b)`, one
+/// or, if a `FILENAME` gives it a list, two.
+fn list_members(t: &[Tok], concatenated: &HashSet<String>) -> usize {
+    t.iter()
+        .take_while(|x| !x.is_sym(")"))
+        .map(|x| match x {
+            Tok::Str(_) => 1,
+            Tok::Word(w) if concatenated.contains(&w.to_ascii_uppercase()) => 2,
+            Tok::Word(_) => 1,
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Whether a file name holds `*` or `?`, which SAS matches against the
 /// files there, as a shell does. No Windows path can hold them.
 fn wildcard(s: &str) -> bool {
@@ -1273,16 +1288,22 @@ fn commented_format(body: &str) -> Result<bool> {
             // Every name is given a format, and one a format of the
             // setup's: prose such as `FORMAT X f. is an example;` leaves
             // names without one.
-            let (mut any, mut bare) = (false, false);
+            // One with no `yn.` is read only if it names variables already
+            // defined (see `parse_setup`): a word too long for a SAS name there is
+            // prose, not an error.
+            let long = format.toks.iter().any(|t| matches!(t, Tok::Word(w) if w.len() > MAX_NAME));
+            let (mut any, mut value, mut bare) = (false, false, false);
             format_pairs(format, |_, f| match f {
+                Pair::Value(_) => (any, value) = (true, true),
                 // `yn8.2` may be the setup's too: see [`decimal_comment`].
-                Pair::Value(_) | Pair::Decimal(_) => any = true,
-                Pair::Other | Pair::Text => {}
+                Pair::Decimal(_) => any = true,
+                Pair::Other(_) | Pair::Text => {}
                 Pair::None => bare = true,
             })
             .is_ok()
                 && any
                 && !bare
+                && (value || !long)
         }
         _ => false,
     };
@@ -1842,7 +1863,9 @@ fn parse_setup(
                 // `FILENAME f LIST` only shows it.
                 if let (Some(Tok::Word(fileref)), false) = (st.toks.get(1), st.toks.get(2).is_some_and(|x| x.is_word("LIST"))) {
                     let open = if matches!(st.toks.get(2), Some(Tok::Word(_))) { 3 } else { 2 };
-                    let files = st.toks.iter().skip(open + 1).take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count();
+                    // A member may be a fileref too, `('a.dat' b)`, and
+                    // one that names a list counts for its files.
+                    let files = list_members(&st.toks[(open + 1).min(st.toks.len())..], &layout.concatenated);
                     // The list may also be one quoted string:
                     // `FILENAME f '("a.dat" "b.dat")'`.
                     // A wildcard, `FILENAME f 'dir/*.dat'` or `('dir/*.dat')`,
@@ -2038,12 +2061,17 @@ fn parse_setup(
             }
             _ => {}
         }
-        // A commented FORMAT read for its decimal formats that names none
-        // of the setup's stays a comment.
-        if head == "FORMAT" && decimal_comment(st) {
-            let mut any = false;
-            format_pairs(st, |_, f| any |= user_decimal(&layout.formats, &f))?;
-            if !any {
+        // A commented FORMAT read for its decimal formats stays a comment
+        // if none of them is the setup's, or if it names a variable not
+        // yet defined: prose such as `X yn8.2 was added in SAS 9.4`.
+        if head == "FORMAT" && st.comment.is_some() && !value_pair(st) {
+            let (mut any, mut unknown) = (false, false);
+            format_pairs(st, |n, f| {
+                any |= user_decimal(&layout.formats, &f);
+                let list = ["_ALL_", "_NUMERIC_", "_CHARACTER_"].iter().any(|l| n.eq_ignore_ascii_case(l));
+                unknown |= !list && layout.find(n).is_none();
+            })?;
+            if !any || unknown {
                 continue;
             }
         }
@@ -2911,7 +2939,7 @@ fn parse_infile(st: &Statement, layout: &mut Layout, after_input: bool, warnings
     // `INFILE ('a.dat' 'b.dat')`, or the list in one quoted string: SAS
     // reads each file, one after the other.
     let listed = match t.get(1) {
-        Some(x) if x.is_sym("(") => t[2..].iter().take_while(|x| !x.is_sym(")")).filter(|x| matches!(x, Tok::Str(_))).count(),
+        Some(x) if x.is_sym("(") => list_members(&t[2..], &layout.concatenated),
         Some(Tok::Str(s)) => quoted_list(s),
         _ => 0,
     };
@@ -3141,13 +3169,23 @@ fn stray_value_quotes(st: &Statement, i: usize, src: &str) -> Option<usize> {
     (last > i && matches!(t[last], Tok::Str(_)) && on_line && t.get(j).is_none_or(|x| !x.is_sym("="))).then_some(last)
 }
 
-/// Whether a `FORMAT` was read from a block comment only for a format
-/// with decimals, `/* FORMAT X yn8.2; */`: one with no `yn8.` in it.
-/// Only its pairs whose format a `VALUE` before it defines are read; the
-/// rest, `COMMA8.2` or `8.2`, would take away labels a FORMAT gave.
+/// Whether a `FORMAT` read from a block comment gives only formats with
+/// decimals, `/* FORMAT X yn8.2 Y COMMA8.2 Z 8.2; */`. Only its pairs
+/// whose format a `VALUE` before it defines are read; the rest,
+/// `COMMA8.2` or `8.2`, would take away labels a FORMAT gave. One that
+/// also gives another format, `/* FORMAT X yn8.2 Y 8.; */`, is read
+/// whole, as `/* FORMAT X yn8. Y 8.; */` is. Either kind stays a
+/// comment if it names a variable not yet defined.
 fn decimal_comment(st: &Statement) -> bool {
+    let mut other = false;
+    st.comment.is_some() && format_pairs(st, |_, f| other |= !matches!(f, Pair::Decimal(_) | Pair::Other(true))).is_ok() && !other
+}
+
+/// Whether a `FORMAT` gives a format that may be the setup's by name,
+/// `yn.` or `yn8.`.
+fn value_pair(st: &Statement) -> bool {
     let mut value = false;
-    st.comment.is_some() && format_pairs(st, |_, f| value |= matches!(f, Pair::Value(_))).is_ok() && !value
+    format_pairs(st, |_, f| value |= matches!(f, Pair::Value(_))).is_ok() && value
 }
 
 /// Whether `f` is a format with decimals, `yn8.2`, that a `VALUE`
@@ -3176,7 +3214,7 @@ fn parse_format<V>(st: &Statement, defined: (usize, usize), values: &HashMap<Str
         let f = match f {
             // `yn8.2` is `yn`'s labels, as `yn8.` is.
             Pair::Value(f) | Pair::Decimal(f) => Some(f.to_ascii_lowercase()),
-            Pair::Other | Pair::Text | Pair::None => None,
+            Pair::Other(_) | Pair::Text | Pair::None => None,
         };
         out.push((st.loc, n.to_string(), f, defined, decimal))
     })?;
@@ -3282,8 +3320,9 @@ enum Pair<'t> {
     /// A format with decimals, such as `COMMA8.2` or `yn8.2`: the setup's
     /// own if a `VALUE` defines it, by its name, a SAS format if not.
     Decimal(&'t str),
-    /// A SAS format, such as `8.2`, which carries no value labels here.
-    Other,
+    /// A SAS format, such as `8.2` or `5.`, which carries no value labels
+    /// here; true when it has decimals.
+    Other(bool),
     /// A character format, such as `$f.` or `$CHAR1.`, which carries no
     /// value labels here either.
     Text,
@@ -3327,10 +3366,11 @@ fn format_pairs<'t>(st: &'t Statement, mut each: impl FnMut(&'t str, Pair<'t>)) 
                 }
                 i += 2 + t.get(i + 2).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
-            (Tok::Num(_), _) => {
+            (Tok::Num(w), _) => {
                 // A SAS format such as 8.2 or 5.
+                let decimals = w.split_once('.').is_some_and(|(_, d)| d.starts_with(|c: char| c.is_ascii_digit()));
                 for n in names.drain(..) {
-                    each(n, Pair::Other);
+                    each(n, Pair::Other(decimals));
                 }
                 i += 1 + t.get(i + 1).is_some_and(|x| matches!(x, Tok::Missing(SYSTEM))) as usize;
             }
