@@ -15,9 +15,9 @@
   format there, such as `COMMA8.2` or `8.2`, takes no labels away. One
   that also gives a format without decimals is read whole, as
   uncommented: `/* FORMAT X flag8.2 Y 8.; */` takes `Y`'s labels away.
-  Either kind stays a comment if it names what no `INPUT` before it
-  defines: prose such as `/* FORMAT X flag8.2 was added in 2020; */`
-  gave `X` `flag`'s labels.
+  Either kind stays a comment if none of its formats is the setup's, or
+  if it names what no `INPUT` before it defines: prose such as
+  `/* FORMAT X flag8.2 was added in 2020; */` gave `X` `flag`'s labels.
 * A second `INFILE` naming a list of one other file,
   `INFILE ('a.dat'); INPUT A 1 @; INFILE ('b.dat');`, is an error, as
   one naming the other file without the brackets was: every such list
