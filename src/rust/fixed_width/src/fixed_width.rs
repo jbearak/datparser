@@ -1599,8 +1599,8 @@ fn parse_setup(
     // before it and of `lengths` before it: `_NUMERIC_` and the like are
     // those variables.
     let mut formats: Vec<FormatPair> = Vec::new();
-    // Names a numeric LENGTH or a FORMAT in the DATA step gave before
-    // INPUT defined them, with the number of variables defined then and
+    // Names a numeric LENGTH, a FORMAT or a LABEL in the DATA step gave
+    // before INPUT defined them, with the number of variables defined then and
     // the statement: SAS makes them columns, in that place.
     let mut lengths: Vec<Named> = Vec::new();
     // The names in `lengths`, in lower case: searching `lengths` itself
@@ -1898,7 +1898,25 @@ fn parse_setup(
             }
             // Read once every INPUT is: telling a label with stray quotes
             // from labels without `=` takes the variables' names.
-            "LABEL" => label_statements.push(st),
+            "LABEL" => {
+                // In the step, LABEL makes a column of a name not yet
+                // defined, as LENGTH and FORMAT do, so `_NUMERIC_` and
+                // the like in a FORMAT after it take it in. Its names are
+                // read as if `name 'text'` pairs named variables, which
+                // INPUT has yet to define: a word read so that INPUT
+                // never defines is stray-quote text, and adds nothing.
+                // An error is reported where the labels are read.
+                if in_data {
+                    let mut found = Vec::new();
+                    let _ = parse_label(st, st.src(texts), &layout, true, &mut found);
+                    for (_, name, _) in found {
+                        if layout.find(&name).is_none() && length_seen.insert(name.to_ascii_lowercase()) {
+                            lengths.push((st.loc, name, layout.vars.len(), "LABEL"));
+                        }
+                    }
+                }
+                label_statements.push(st);
+            }
             // A string's LENGTH is skipped, but the bytes it gives
             // numbers count.
             "LENGTH" => {
@@ -1965,7 +1983,10 @@ fn parse_setup(
         warn(warnings, WarningKind::SkippedStatement, message);
     }
     overlaps(&layout, warnings);
-    length_order(&layout, &lengths, warnings);
+    // Names INPUT never defines that a LENGTH, FORMAT or LABEL warned
+    // about, in lower case: each is warned about once.
+    let mut warned: HashSet<String> = HashSet::new();
+    length_order(&layout, &lengths, &mut warned, warnings);
     // The last LENGTH to name a number decides; DEFAULT= gives the rest.
     let default = sizes.iter().rev().find(|s| s.0.is_none()).map(|s| s.1);
     let named: HashMap<&str, usize> = sizes.iter().filter_map(|(n, b)| n.as_deref().map(|n| (n, *b))).collect();
@@ -1982,12 +2003,13 @@ fn parse_setup(
         }
     }
     for st in label_statements {
-        parse_label(st, st.src(texts), &layout, &mut labels)?;
+        parse_label(st, st.src(texts), &layout, false, &mut labels)?;
     }
     for (loc, name, text) in labels {
         match layout.find(&name) {
             // A blank label takes the label away, as in SAS.
             Some(k) => layout.vars[k].label = if text.bytes().all(|b| b == b' ') { String::new() } else { text },
+            None if !warned.insert(name.to_ascii_lowercase()) => {}
             None => warn(warnings, WarningKind::UnknownName, format!("{loc}: LABEL names {name}, which INPUT does not define")),
         }
     }
@@ -2015,7 +2037,6 @@ fn parse_setup(
             format_at.entry(k).or_insert(i);
         }
     }
-    let format_named: HashSet<String> = lengths.iter().filter(|n| n.3 == "FORMAT").map(|n| n.1.to_ascii_lowercase()).collect();
     for (at, (loc, name, mut fmt, (defined, named))) in formats.into_iter().enumerate().rev() {
         // A format's name cannot end in a digit, so `yn8.` is `yn` with a
         // width of 8, unless the setup defines `yn8` itself.
@@ -2042,8 +2063,8 @@ fn parse_setup(
             Some(k) if decided[k] => {}
             Some(k) => (layout.vars[k].format, decided[k]) = (fmt, true),
             // A name that loses a format it never had loses nothing; one
-            // the step's FORMAT names is warned about with LENGTH's.
-            None if fmt.is_none() || format_named.contains(&name.to_ascii_lowercase()) => {}
+            // already warned about is not warned about again.
+            None if fmt.is_none() || !warned.insert(name.to_ascii_lowercase()) => {}
             None => unknown.push(format!("{loc}: FORMAT names {name}, which INPUT does not define")),
         }
     }
@@ -2055,18 +2076,22 @@ fn parse_setup(
     Ok(layout)
 }
 
-/// Warn about the variables a `LENGTH` names before `INPUT` defines them:
-/// one `INPUT` never defines is a column of `.` in SAS, missing here; and
+/// Warn about the variables a `LENGTH`, `FORMAT` or `LABEL` names before
+/// `INPUT` defines them: one `INPUT` never defines is a column of `.` in SAS, missing here; and
 /// SAS orders the columns as they are first named, here as `INPUT`
 /// defines them.
-fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidthWarning>) {
+fn length_order(layout: &Layout, lengths: &[Named], warned: &mut HashSet<String>, warnings: &mut Vec<FixedWidthWarning>) {
     let mut placed = vec![false; layout.vars.len()];
     let mut sas: Vec<usize> = Vec::new();
     let mut next = 0;
+    // Each name is warned about once. LABEL's are warned about where the
+    // labels are read, which knows the words that are not names.
     for (loc, name, defined, what) in lengths {
         let Some(k) = layout.find(name) else {
-            let message = format!("{loc}: {what} names {name}, which INPUT does not define; SAS would make it a column of missing values");
-            warn(warnings, WarningKind::UnknownName, message);
+            if *what != "LABEL" && warned.insert(name.to_ascii_lowercase()) {
+                let message = format!("{loc}: {what} names {name}, which INPUT does not define; SAS would make it a column of missing values");
+                warn(warnings, WarningKind::UnknownName, message);
+            }
             continue;
         };
         while next < *defined {
@@ -2083,7 +2108,7 @@ fn length_order(layout: &Layout, lengths: &[Named], warnings: &mut Vec<FixedWidt
     }
     // Only the variables LENGTH named can be out of place.
     if sas.iter().enumerate().any(|(i, &k)| i != k) {
-        let message = "LENGTH or FORMAT names variables before INPUT defines them, in another order: SAS orders the columns as they are first named; \
+        let message = "LENGTH, FORMAT or LABEL names variables before INPUT defines them, in another order: SAS orders the columns as they are first named; \
                        here they are in the order INPUT defines them"
             .to_string();
         warn(warnings, WarningKind::SkippedStatement, message);
@@ -2716,8 +2741,9 @@ fn parse_input(st: &Statement, t: &[Tok], layout: &mut Layout, duplicates: &mut 
 }
 
 /// `LABEL name [=] 'text' ...`. `src` is the text of the statement's file;
-/// `layout` has the variables defined so far.
-fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
+/// `layout` has the variables defined so far. With `pairs`, `name 'text'`
+/// pairs are labels whether or not their names are defined.
+fn parse_label(st: &Statement, src: &str, layout: &Layout, pairs: bool, out: &mut Vec<(Loc, String, String)>) -> Result<()> {
     let t = &st.toks;
     let mut i = 1;
     let mut plain_until = 0;
@@ -2734,7 +2760,7 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
         // Without `=`, the name is one of the line's `name 'text'` pairs.
         let pair = (!eq).then_some(name.as_str());
         match t.get(i) {
-            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, pair, &mut plain_until) {
+            Some(Tok::Str(s)) => match stray_quotes(st, i, layout, pair, pairs, &mut plain_until) {
                 Some(last) => {
                     // The text between the first quote and the last, with
                     // no warning: it can change only a variable label
@@ -2760,12 +2786,13 @@ fn parse_label(st: &Statement, src: &str, layout: &Layout, out: &mut Vec<(Loc, S
 /// that are all `name 'text'` pairs, one or more naming a variable
 /// already defined (counting `pair`, the label's own name when it has no
 /// `=`), are labels without `=` instead (CDC's 1995 `STRTL069 'AG8 ...'`).
+/// With `pairs`, such pairs are labels whatever they name.
 ///
 /// A string before `plain_until` has no stray quotes. When the answer is
 /// no, it is no for every later string before where the search stopped,
 /// which this sets `plain_until` to: what follows each of them is the
 /// same search's tail, so a line of many labels is searched once.
-fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, plain_until: &mut usize) -> Option<usize> {
+fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, pairs: bool, plain_until: &mut usize) -> Option<usize> {
     if i < *plain_until {
         return None;
     }
@@ -2785,7 +2812,8 @@ fn stray_quotes(st: &Statement, i: usize, layout: &Layout, pair: Option<&str>, p
     // name not defined is warned about like any other.
     let labels = rest.len() % 2 == 0
         && rest.chunks(2).all(|p| matches!(p[0], Tok::Word(_)) && matches!(p[1], Tok::Str(_)))
-        && (pair.is_some_and(|n| layout.find(n).is_some())
+        && (pairs
+            || pair.is_some_and(|n| layout.find(n).is_some())
             || rest.chunks(2).any(|p| matches!(&p[0], Tok::Word(n) if layout.find(n).is_some())));
     if !matches!(rest.last(), Some(Tok::Str(_))) || labels {
         *plain_until = j;

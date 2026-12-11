@@ -542,9 +542,10 @@ fn skipped_and_unknown() {
     use WarningKind::*;
     let mut kinds = g.kinds();
     kinds.sort_by_key(|k| format!("{k:?}"));
+    // W, and Q once though both LABEL and FORMAT name it.
     assert_eq!(
         kinds,
-        [SkippedStatement, SkippedStatement, SkippedStatement, SkippedStatement, SkippedStatement, SkippedValueLabel, SkippedValueLabel, SkippedValueLabel, UnknownName, UnknownName, UnknownName]
+        [SkippedStatement, SkippedStatement, SkippedStatement, SkippedStatement, SkippedStatement, SkippedValueLabel, SkippedValueLabel, SkippedValueLabel, UnknownName, UnknownName]
     );
 }
 

@@ -295,3 +295,42 @@ test_that("a compared text that ends in a tab warns", {
   )
   expect_identical(df$S, c("", "B"))
 })
+
+test_that("a LABEL before INPUT defines its name for FORMAT's lists", {
+  # SAS makes B a column at the LABEL, so `_NUMERIC_` in the FORMAT
+  # after it takes B in, as it would after a LENGTH or FORMAT naming B.
+  setup <- c("PROC FORMAT; VALUE yes 1='Yes'; RUN;", "DATA; LABEL B='Second'; FORMAT _NUMERIC_ yes.; INPUT A 1 B 2;")
+  f <- hostile_files(setup, c("11", "10"))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "LABEL names variables", class = "datparser_fixed_width_warning")
+  expect_identical(attr(df$B, "labels"), c(Yes = 1))
+  expect_identical(attr(df$B, "label"), "Second")
+  expect_null(attr(df$A, "labels"))
+  # A LABEL after INPUT changes nothing, and one naming a variable INPUT
+  # never defines warns once.
+  setup <- c("PROC FORMAT; VALUE yes 1='Yes'; RUN;", "DATA; INPUT A 1 B 2; LABEL B='Second' C='Third'; FORMAT _NUMERIC_ yes.;")
+  f <- hostile_files(setup, c("11", "10"))
+  expect_warning(df <- read_fixed_width(f[["data"]], f[["setup"]]), "LABEL names C", class = "datparser_fixed_width_warning")
+  expect_identical(attr(df$A, "labels"), c(Yes = 1))
+  setup <- c("DATA; LABEL C='Third'; INPUT A 1;")
+  f <- hostile_files(setup, "1")
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_length(grep("names C", attr(df, "warnings")), 1)
+})
+
+test_that("LABEL's names without = before INPUT take FORMAT's lists, and names INPUT never defines warn once", {
+  setup <- c("PROC FORMAT; VALUE yes 1='Yes'; RUN;", "DATA; LABEL A 'First' B 'Second'; FORMAT _NUMERIC_ yes.; INPUT A 1 B 2;")
+  f <- hostile_files(setup, c("11", "10"))
+  df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+  expect_identical(attr(df$B, "labels"), c(Yes = 1))
+  expect_identical(attr(df$B, "label"), "Second")
+  expect_identical(attr(df$A, "label"), "First")
+  setups <- c(
+    "DATA; LENGTH C 8; LABEL C='Third'; INPUT A 1;", "DATA; LABEL C='Third'; LENGTH C 8; INPUT A 1;",
+    "DATA; LABEL C='Third'; FORMAT C 8.; INPUT A 1;", "DATA; FORMAT C 8.; LABEL C='Third'; INPUT A 1;"
+  )
+  for (setup in setups) {
+    f <- hostile_files(setup, "1")
+    df <- suppressWarnings(read_fixed_width(f[["data"]], f[["setup"]]))
+    expect_length(grep("names C", attr(df, "warnings")), 1)
+  }
+})

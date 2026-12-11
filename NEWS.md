@@ -2,6 +2,11 @@
 
 ## Changes to what `read_fixed_width()` returns
 
+* A `LABEL` in the DATA step that names a variable before `INPUT`
+  defines it counts as defining it, as `LENGTH` and `FORMAT` do, so a
+  `FORMAT _NUMERIC_` or `_ALL_` after it gives that variable its value
+  labels. `LABEL B='Second'; FORMAT _NUMERIC_ yes.; INPUT A 1 B 2;`
+  dropped `B`'s value labels without a word.
 * An `LRECL` followed by anything but the next option is an error.
   `LRECL=1-2` was read as `LRECL=1`, so `RECFM=F` split the file into
   records of one byte.
